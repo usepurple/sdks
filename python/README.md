@@ -1,0 +1,50 @@
+# usepurple
+
+purple licensing for Python apps and tools (Qt, Tk, wxPython and command-line tools, including ones you ship with
+PyInstaller, Briefcase or Nuitka): activate license keys, check them offline with replies signed by your workspace's
+Ed25519 key, run free trials, share floating seats, activate computers that never go online, and find updates. Python
+3.9 and later, typed, with no required dependencies. It behaves exactly like every other purple SDK.
+
+```sh
+pip install usepurple            # or usepurple[fast] to check signatures with the cryptography package
+```
+
+```python
+from usepurple import Purple
+
+purple = Purple(product_id="prod_...", public_keys=["YOUR_PUBLIC_KEY"],   # Settings, Developers, Signing keys
+                app_version="2.4.0")
+state = purple.check()                       # at launch: online if possible, the saved reply if not
+if not state.valid:
+    show_license_window(state.reason, state.message)
+
+# When the person enters a key:
+state = purple.activate(key)
+if state.error_code == "activation_limit":
+    ...                                      # every device is in use
+
+# Updates:
+check = purple.check_for_updates()
+if check.available and check.update and check.update.file:
+    purple.download_update(check.update, "/tmp/update.zip")
+```
+
+Every call returns a `LicenseState`: `valid`, `reason` (a `Reason`, which is also a string like `"no_license"`),
+purple's `message` to show, `offline`, the signed `license`, `valid_until` and `error_code`. Nothing raises for an
+ordinary "no" (a wrong key, no network, an expired license); the constructor raises only for a config it can't use.
+
+- Calls block, so run them off your UI thread (a `QThread`, `threading.Thread` or `asyncio.to_thread`).
+- The key and the last signed reply are saved in the user's app-data folder (`~/Library/Application Support/purple/`,
+  `%APPDATA%\purple\`, `$XDG_CONFIG_HOME/purple/`). Pass `store_path=` or your own `store=` to change it.
+- Floating keys: call `check()` every `state.license.heartbeat_seconds` while the app runs, and `release()` when it quits.
+- Offline activation: `offline_request()` gives the request file's text; `import_license_file(text)` opens the license
+  file from the customer page.
+
+## Test
+
+```sh
+python -m unittest discover -s tests                                   # the shared vectors in ../testdata
+PURPLE_FIXTURE=fixture.json python -m unittest discover -s tests       # plus the live tests against a local purple
+```
+
+See `../README.md` for how every purple SDK behaves. MIT License. Copyright (c) 2026 Fuse Labs.

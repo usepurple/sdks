@@ -1,0 +1,23 @@
+{
+  "FileVersion": 3,
+  "Version": 1,
+  "VersionName": "1.0.0",
+  "FriendlyName": "purple",
+  "Description": "purple licensing for games and apps: activation, offline play with signed replies, trials, floating seats and update checks, in C++ or Blueprints.",
+  "Category": "Licensing",
+  "CreatedBy": "Fuse Labs",
+  "CreatedByURL": "https://usepurple.dev",
+  "DocsURL": "https://usepurple.dev/sdks/unreal",
+  "SupportURL": "https://usepurple.dev",
+  "EngineVersion": "5.3.0",
+  "CanContainContent": false,
+  "Installed": false,
+  "Modules": [
+    {
+      "Name": "Purple",
+      "Type": "Runtime",
+      "LoadingPhase": "Default",
+      "PlatformAllowList": ["Win64", "Mac", "Linux"]
+    }
+  ]
+}

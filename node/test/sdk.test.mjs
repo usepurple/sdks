@@ -1,0 +1,244 @@
+// The offline tests (shared vectors) always run. The live tests run against a purple test workspace when
+// test/.fixture.json describes it (see testdata/README.md); without it they're skipped.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, readFileSync, mkdtempSync, rmSync, statSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { createServer } from "node:http";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Purple, MemoryStore, FileStore, verifySignature, deviceIdFor, decodePayload } from "../dist/index.js";
+
+const V = JSON.parse(readFileSync(new URL("../../testdata/vectors.json", import.meta.url), "utf8"));
+const fixPath = new URL("./.fixture.json", import.meta.url);
+const F = existsSync(fixPath) ? JSON.parse(readFileSync(fixPath, "utf8")) : null;
+
+test("shared vector: device id", () => {
+  assert.equal(deviceIdFor(V.device.product_id, V.device.machine_id), V.device.expected);
+});
+test("shared vector: signatures", () => {
+  const s = V.signature;
+  assert.equal(verifySignature(s.payload, s.signature, [s.public_key]), true);
+  assert.equal(verifySignature(s.payload, s.signature, [s.other_public_key, s.public_key]), true, "any of several keys");
+  assert.equal(verifySignature(s.tampered_payload, s.signature, [s.public_key]), false, "changed payload");
+  assert.equal(verifySignature(s.payload, s.signature, [s.other_public_key]), false, "wrong key");
+  assert.equal(verifySignature(s.payload, "AAAA", [s.public_key]), false, "short signature");
+  assert.deepEqual(decodePayload(s.payload), V.license);
+});
+test("shared vector: offline decisions", () => {
+  const store = new MemoryStore();
+  const mk = (now, machine = "abc-123") => new Purple({ productId: "prod_test", publicKeys: [V.signature.public_key], appVersion: "1.0.0", store, machineId: machine, now: () => new Date(now) });
+  store.write(JSON.stringify({ v: 1, license_key: "K", instance_id: "inst-1", payload: V.signature.payload, signature: V.signature.signature, latest_seen: null, beta: false, beta_allowed: null }));
+  assert.equal(mk("2026-12-05T00:00:00Z").status().valid, true);
+  assert.equal(mk("2026-12-16T00:00:00Z").status().reason, "offline_too_long");
+  assert.equal(mk("2026-12-05T00:00:00Z", "other-mac").status().reason, "wrong_device");
+  // The latest time seen is now Dec 16, so going back to Dec 5 looks like a clock turned back.
+  assert.equal(mk("2026-12-05T00:00:00Z").status().reason, "clock_changed");
+  const wrongProduct = new Purple({ productId: "prod_other", publicKeys: [V.signature.public_key], appVersion: "1", store, machineId: "abc-123", now: () => new Date("2026-12-17T00:00:00Z") });
+  assert.equal(wrongProduct.status().reason, "wrong_product");
+  const s = JSON.parse(store.read()); s.payload = V.signature.tampered_payload; store.write(JSON.stringify(s));
+  assert.equal(mk("2026-12-17T00:00:00Z").status().reason, "bad_signature");
+});
+test("offline activation: request file and license file", () => {
+  const store = new MemoryStore();
+  const mk = (machine = "abc-123") => new Purple({ productId: "prod_test", publicKeys: [V.signature.public_key], appVersion: "1.0.0", store, machineId: machine, deviceName: "Lab PC", now: () => new Date("2026-12-05T00:00:00Z") });
+  const req = JSON.parse(mk().offlineRequest());
+  assert.equal(req.format, "purple-activation-request");
+  assert.equal(req.fingerprint, mk().deviceId());
+  assert.equal(req.instance_name, "Lab PC");
+  assert.equal(mk().importLicenseFile("hello").reason, "bad_signature");
+  const file = (payload) => JSON.stringify({ format: "purple-license", v: 1, license_key: "K", instance_id: "inst-1", payload, signature: V.signature.signature });
+  assert.equal(mk().importLicenseFile(file(V.signature.tampered_payload)).reason, "bad_signature");
+  assert.equal(mk().status().reason, "no_license", "nothing saved after a bad file");
+  assert.equal(mk("other-mac").importLicenseFile(file(V.signature.payload)).reason, "wrong_device");
+  const ok = mk().importLicenseFile(file(V.signature.payload));
+  assert.equal(ok.valid, true);
+  assert.equal(mk().status().valid, true, "and saved");
+});
+test("options are checked", () => {
+  assert.throws(() => new Purple({ productId: "p", publicKeys: [], appVersion: "1" }), /public signing key/);
+  assert.throws(() => new Purple({ productId: "", publicKeys: ["x"], appVersion: "1" }), /productId/);
+});
+test("CommonJS build", () => {
+  const require = createRequire(import.meta.url);
+  const cjs = require("../dist/index.cjs");
+  assert.equal(typeof cjs.Purple, "function");
+  assert.equal(cjs.deviceIdFor(V.device.product_id, V.device.machine_id), V.device.expected);
+});
+test("FileStore writes a private file", () => {
+  const dir = mkdtempSync(join(tmpdir(), "purple-"));
+  const fs = new FileStore(join(dir, "a", "lic.json"));
+  fs.write("{}");
+  assert.equal(fs.read(), "{}");
+  if (process.platform !== "win32") assert.equal(statSync(join(dir, "a", "lic.json")).mode & 0o777, 0o600);
+  fs.remove();
+  assert.equal(fs.read(), null);
+  rmSync(dir, { recursive: true });
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+
+const live = F ? test : test.skip;
+const mk = (o = {}) => new Purple({ productId: F.productId, publicKeys: [F.publicKey], appVersion: "1.0.0", apiBase: F.api, store: o.store ?? new MemoryStore(), machineId: o.machine ?? "mac-a", deviceName: o.name ?? "Test Mac", ...o });
+const dash = (method, path, body) => fetch(`${F.app}/api/licensing${path}`, { method, headers: { ...F.headers, Cookie: F.cookie, "Content-Type": "application/json" }, body: body ? JSON.stringify(body) : undefined });
+
+live("activate, check online and offline, reinstall, seats", async () => {
+  const p = mk();
+  assert.equal(p.status().reason, "no_license");
+  let r = await p.activate("PRPL-NOPE-NOPE-NOPE");
+  assert.equal(r.valid, false); assert.equal(r.reason, "no_license"); assert.match(r.message, /not found/);
+  r = await p.activate(F.otherKey);
+  assert.equal(r.reason, "no_license", "another product's key doesn't work here");
+  r = await p.activate(F.keys[0]);
+  assert.equal(r.valid, true, JSON.stringify(r)); assert.equal(r.offline, false);
+  assert.equal(r.license.device, p.deviceId()); assert.equal(r.license.activation_usage, 1);
+  assert.ok(r.validUntil > new Date(Date.now() + 13 * 86400_000), "14-day offline grace from the tier");
+  const off = p.status(); assert.equal(off.valid, true); assert.equal(off.offline, true);
+  const on = await p.check(); assert.equal(on.valid, true); assert.equal(on.offline, false);
+  // A reinstall on the same Mac takes the same seat.
+  const again = await mk({ store: new MemoryStore() }).activate(F.keys[0]);
+  assert.equal(again.license.instance_id, r.license.instance_id); assert.equal(again.license.activation_usage, 1);
+  // A second Mac takes the second seat; a third is refused with purple's message.
+  const b = await mk({ machine: "mac-b" }).activate(F.keys[0]); assert.equal(b.valid, true); assert.equal(b.license.activation_usage, 2);
+  const c = await mk({ machine: "mac-c" }).activate(F.keys[0]); assert.equal(c.valid, false); assert.match(c.message, /activation limit/);
+  assert.equal(c.reason, "activation_limit"); assert.equal(c.errorCode, "activation_limit");
+  // A wrong key typed later doesn't sign the person out.
+  await p.activate("PRPL-NOPE-NOPE-NOPE"); assert.equal(p.status().valid, true);
+});
+
+live("refusals: stable codes, and a refused reply never grants", async () => {
+  const k = await (await dash("POST", "/licenses", { tier_id: F.tierId })).json();
+  const store = new MemoryStore();
+  const p = mk({ store, machine: "mac-r" });
+  assert.equal((await p.activate(k.key)).valid, true);
+  // This computer's activation disappears (the seat was removed): purple says instance_not_found, the saved yes is dropped.
+  const saved = JSON.parse(store.read()); saved.instance_id = "gone"; store.write(JSON.stringify(saved));
+  const r = await p.check();
+  assert.equal(r.valid, false); assert.equal(r.reason, "not_activated"); assert.equal(r.errorCode, "instance_not_found");
+  assert.equal(p.status().valid, false, "nothing to fall back on offline");
+});
+
+live("no network: the saved reply is used", async () => {
+  const store = new MemoryStore();
+  await mk({ store }).activate(F.keys[1]);
+  const down = mk({ store, apiBase: "http://127.0.0.1:9" });
+  const r = await down.check(); assert.equal(r.valid, true); assert.equal(r.offline, true);
+  const late = mk({ store, apiBase: "http://127.0.0.1:9", now: () => new Date(Date.now() + 20 * 86400_000) });
+  assert.equal((await late.check()).reason, "offline_too_long");
+  // Copied to another computer: refused.
+  assert.equal(mk({ store, machine: "mac-z", apiBase: "http://127.0.0.1:9" }).status().reason, "wrong_device");
+});
+
+live("disabled in the dashboard, then deactivated", async () => {
+  const store = new MemoryStore();
+  const p = mk({ store, machine: "mac-d" });
+  assert.equal((await p.activate(F.keys[2])).valid, true);
+  await dash("PATCH", `/licenses/${F.licenseIds[2]}`, { action: "suspend" });
+  let r = await p.check(); assert.equal(r.valid, false); assert.equal(r.reason, "disabled");
+  await dash("PATCH", `/licenses/${F.licenseIds[2]}`, { action: "restore" });
+  r = await p.check(); assert.equal(r.valid, true);
+  const d = await p.deactivate(); assert.equal(d.ok, true);
+  assert.equal(p.status().reason, "no_license");
+  const lic = await (await dash("GET", `/licenses/${F.licenseIds[2]}`)).json();
+  assert.equal(lic.activation_usage ?? lic.license?.activation_usage ?? 0, 0);
+});
+
+live("updates: stable, beta toggle, download check", async () => {
+  const p = mk({ appVersion: "1.0.0" });
+  const u = await p.checkForUpdates({ platform: "linux", arch: "x64" });
+  assert.equal(u.error, null); assert.equal(u.available, true); assert.equal(u.update.version, "2.0.0");
+  assert.equal(u.update.install, "in_app"); assert.equal(u.update.file.sha256, "b".repeat(64)); assert.match(u.update.notesHtml, /<li>Faster<\/li>/);
+  assert.equal(u.betaAllowed, true); assert.equal(p.betaAllowed, true);
+  p.beta = true; assert.equal(p.beta, true);
+  const b = await p.checkForUpdates({ platform: "linux", arch: "x64" });
+  assert.equal(b.channel, "beta"); assert.equal(b.update.version, "2.1.0-beta.1");
+  const none = await mk({ appVersion: "9.0.0" }).checkForUpdates({ platform: "linux", arch: "x64" });
+  assert.equal(none.available, false);
+  const missing = await mk({ productId: "prod_nope" }).checkForUpdates();
+  assert.match(missing.error, /No product/);
+  // Downloads are checked against their SHA-256.
+  const body = Buffer.from("purple update file");
+  const srv = createServer((_, res) => res.end(body)).listen(0);
+  await new Promise((r) => srv.once("listening", r));
+  const url = `http://127.0.0.1:${srv.address().port}/f`;
+  const dir = mkdtempSync(join(tmpdir(), "purple-dl-"));
+  const good = { ...u.update, file: { ...u.update.file, url, size: body.length, sha256: createHash("sha256").update(body).digest("hex") } };
+  let seen = 0;
+  assert.equal(await p.downloadUpdate(good, join(dir, "ok.bin"), (n) => { seen = n; }), join(dir, "ok.bin"));
+  assert.equal(seen, body.length);
+  await assert.rejects(p.downloadUpdate({ ...good, file: { ...good.file, sha256: "0".repeat(64) } }, join(dir, "bad.bin")), /checksum/);
+  assert.equal(existsSync(join(dir, "bad.bin")), false);
+  srv.close(); rmSync(dir, { recursive: true });
+});
+live("free trial: starts, works offline, same one after a reinstall, replaced by a key", async () => {
+  const store = new MemoryStore();
+  const t1 = await mk({ store, machine: "node-trial" }).startTrial();
+  assert.equal(t1.valid, true); assert.equal(t1.license.trial, true); assert.equal(t1.licenseKey, null);
+  assert.equal(mk({ store, machine: "node-trial" }).status().valid, true);
+  const again = await mk({ store, machine: "node-trial" }).check();
+  assert.equal(again.license.instance_id, t1.license.instance_id);
+  const reinstall = await mk({ machine: "node-trial" }).startTrial();
+  assert.equal(reinstall.license.instance_id, t1.license.instance_id);
+  assert.equal(reinstall.license.expires_at, t1.license.expires_at);
+  const k = await mk({ store, machine: "node-trial" }).activate(F.keys[2]);
+  assert.equal(k.valid, true); assert.equal(Boolean(k.license.trial), false);
+});
+
+// Floating keys, against a fake purple: seats, the automatic check-in, release and taking a seat back.
+test("floating keys: seats, check-ins and release", async (t) => {
+  const { generateKeyPairSync, sign } = await import("node:crypto");
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const pub = publicKey.export({ format: "jwk" }).x.replace(/-/g, "+").replace(/_/g, "/") + "=";
+  let clock = Date.parse("2026-12-08T12:00:00Z");
+  const seats = 1;
+  const held = new Map(); // instance -> device
+  let n = 0;
+  const calls = [];
+  const block = (lic) => { const payload = Buffer.from(JSON.stringify(lic)).toString("base64url"); return { payload, signature: sign(null, Buffer.from(payload), privateKey).toString("base64url") }; };
+  const lic = (inst, device, ok = true) => ({ license_id: "lic_f", product_id: "prod_f", tier_id: "t", tier: "Studio", status: "active", valid: true, instance_id: ok ? inst : null, device: ok ? device : null,
+    activation_limit: seats, activation_usage: held.size, launch_limit: null, launches_used: 0, launches_left: null, expires_at: null, checked_at: new Date(clock).toISOString(),
+    valid_until: new Date(clock + (ok ? 300_000 : 0)).toISOString(), floating: true, lease_expires_at: ok ? new Date(clock + 300_000).toISOString() : null, heartbeat_seconds: 100, test_mode: false });
+  const full = { error: "This license key's seat is in use.", error_code: "no_seats" };
+  const fetchFake = async (url, init) => {
+    const kind = url.split("/").pop(); const b = JSON.parse(init.body); calls.push(kind);
+    const reply = (status, body) => ({ status, json: async () => body });
+    if (kind === "activate") {
+      const mine = [...held].find(([, d]) => d === b.fingerprint)?.[0];
+      if (mine) return reply(200, { activated: true, instance: { id: mine }, purple: block(lic(mine, b.fingerprint)) });
+      if (held.size >= seats) return reply(400, { activated: false, ...full, instance: null, purple: block(lic(null, null, false)) });
+      const id = `i${++n}`; held.set(id, b.fingerprint);
+      return reply(200, { activated: true, instance: { id }, purple: block(lic(id, b.fingerprint)) });
+    }
+    if (kind === "validate") {
+      if (!held.has(b.instance_id)) return reply(404, { valid: false, error: "license_key instance not found.", purple: block(lic(null, null, false)) });
+      return reply(200, { valid: true, instance: { id: b.instance_id }, purple: block(lic(b.instance_id, held.get(b.instance_id))) });
+    }
+    held.delete(b.instance_id); return reply(200, { deactivated: true });
+  };
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const changes = [];
+  const mk = (m) => new Purple({ productId: "prod_f", publicKeys: [pub], appVersion: "1", store: new MemoryStore(), machineId: m, fetch: fetchFake, now: () => new Date(clock), onStateChange: (s) => changes.push([m, s.valid, s.reason]) });
+  const a = mk("a"), b = mk("b");
+  assert.equal((await a.activate("K")).valid, true);
+  const bs = await b.activate("K");
+  assert.equal(bs.reason, "no_seats", "the only seat is taken");
+  assert.equal(b.status().licenseKey, "K", "the key is kept to try again");
+  // A checks in automatically every heartbeat.
+  const before = calls.filter((c) => c === "validate").length;
+  t.mock.timers.tick(100_000); await new Promise((r) => setImmediate(r));
+  assert.equal(calls.filter((c) => c === "validate").length, before + 1, "A checked in");
+  // A quits: the seat comes back, and B's next try (every minute while full) takes it.
+  assert.equal((await a.release()).ok, true);
+  t.mock.timers.tick(60_000); for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
+  assert.deepEqual(changes.at(-1), ["b", true, null], "B was told it has a seat");
+  // A opens again: all taken. B's seat is freed by the buyer: B's next check-in takes a seat back.
+  assert.equal((await a.check()).reason, "no_seats");
+  held.clear();
+  assert.equal((await b.check()).valid, true, "B took a seat again");
+  // Offline: a floating reply is only good until its lease runs out.
+  clock += 301_000;
+  const offline = new Purple({ productId: "prod_f", publicKeys: [pub], appVersion: "1", store: { read: () => JSON.stringify({ v: 1, license_key: "K", instance_id: [...held.keys()][0], payload: null, signature: null }), write() {}, remove() {} }, machineId: "b", now: () => new Date(clock) });
+  assert.equal(offline.status().valid, false);
+  a.stop(); b.stop();
+});

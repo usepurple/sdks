@@ -1,0 +1,31 @@
+[package]
+name = "usepurple"
+version = "1.0.0"
+edition = "2021"
+rust-version = "1.71"
+description = "purple licensing for Rust apps, Tauri apps and command-line tools: activation, offline checks with signed replies, trials, floating seats and updates."
+license = "MIT"
+authors = ["Fuse Labs <support@fuselabssoftware.com>"]
+homepage = "https://usepurple.dev/sdks/rust"
+documentation = "https://docs.rs/usepurple"
+readme = "README.md"
+keywords = ["licensing", "license-key", "activation", "ed25519", "updates"]
+categories = ["authentication", "api-bindings"]
+exclude = ["tests/live.rs"]
+
+[features]
+default = []
+# Async versions of every call (activate_async, check_async, ...) for Tokio apps, including Tauri.
+tokio = ["dep:tokio"]
+
+[dependencies]
+ureq = { version = "2.10", default-features = false, features = ["tls", "json"] }
+ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
+sha2 = "0.10"
+base64 = "0.22"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt"], optional = true }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt", "macros"] }

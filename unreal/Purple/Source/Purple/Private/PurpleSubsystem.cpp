@@ -1,0 +1,244 @@
+#include "PurpleSubsystem.h"
+
+#include "Async/Async.h"
+#include "Engine/GameInstance.h"
+#include "HAL/CriticalSection.h"
+#include "Misc/Paths.h"
+#include "Misc/ScopeLock.h"
+#include "purple.h"
+
+DEFINE_LOG_CATEGORY_STATIC(LogPurple, Log, All);
+
+static_assert(static_cast<int>(EPurpleReason::Ok) == PURPLE_OK && static_cast<int>(EPurpleReason::ActivationLimit) == PURPLE_ACTIVATION_LIMIT,
+	"EPurpleReason must follow purple_reason");
+
+/** The C library's handle, shared with background tasks so it outlives the subsystem while a call is running. */
+class FPurpleHandle
+{
+public:
+	explicit FPurpleHandle(purple_t* InP) : P(InP) {}
+	~FPurpleHandle() { purple_free(P); }
+	purple_t* P;
+	/** A purple_t isn't thread-safe: one call at a time. */
+	FCriticalSection Lock;
+};
+
+static FString Str(const char* S) { return UTF8_TO_TCHAR(S ? S : ""); }
+
+static FPurpleState ToState(const purple_state& S)
+{
+	FPurpleState R;
+	R.bValid = S.valid != 0;
+	R.Reason = static_cast<EPurpleReason>(S.reason);
+	R.ReasonName = Str(purple_reason_name(S.reason));
+	R.Message = Str(S.message);
+	R.bOffline = S.offline != 0;
+	R.LicenseKey = Str(S.license_key);
+	R.RegistrationUrl = Str(S.registration_url);
+	R.ErrorCode = Str(S.error_code);
+	R.Tier = Str(S.tier);
+	R.Status = Str(S.status);
+	R.ExpiresAt = Str(S.expires_at);
+	R.ValidUntil = Str(S.valid_until);
+	R.bTrial = S.trial != 0;
+	R.bFloating = S.floating != 0;
+	R.LaunchesLeft = static_cast<int32>(S.launches_left);
+	R.HeartbeatSeconds = static_cast<int32>(S.heartbeat_seconds);
+	R.bTestMode = S.test_mode != 0;
+	R.LicenseJson = Str(S.license_json);
+	return R;
+}
+
+bool UPurpleSubsystem::Configure(const FString& ProductId, const TArray<FString>& PublicKeys, const FString& AppVersion, const FString& ApiBase)
+{
+	// UTF-8 copies that live until purple_new has copied them.
+	const FTCHARToUTF8 Product(*ProductId), Version(*AppVersion), Api(*ApiBase);
+	const FString StorePath = FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("purple-license.json"));
+	const FTCHARToUTF8 Store(*StorePath);
+	TArray<TArray<char>> KeyBytes;
+	KeyBytes.Reserve(PublicKeys.Num());
+	for (const FString& K : PublicKeys)
+	{
+		const FTCHARToUTF8 U(*K);
+		TArray<char>& B = KeyBytes.AddDefaulted_GetRef();
+		B.Append(reinterpret_cast<const char*>(U.Get()), U.Length());
+		B.Add('\0');
+	}
+	TArray<const char*> Keys;
+	for (const TArray<char>& B : KeyBytes) Keys.Add(B.GetData());
+
+	purple_config C;
+	FMemory::Memzero(C);
+	C.product_id = reinterpret_cast<const char*>(Product.Get());
+	C.public_keys = Keys.GetData();
+	C.public_key_count = Keys.Num();
+	C.app_version = reinterpret_cast<const char*>(Version.Get());
+	C.api_base = ApiBase.IsEmpty() ? nullptr : reinterpret_cast<const char*>(Api.Get());
+	C.store_path = reinterpret_cast<const char*>(Store.Get());
+	char Err[256] = {0};
+	purple_t* P = purple_new(&C, Err, sizeof Err);
+	if (!P)
+	{
+		UE_LOG(LogPurple, Error, TEXT("%s"), *Str(Err));
+		Handle.Reset();
+		return false;
+	}
+	Handle = MakeShared<FPurpleHandle, ESPMode::ThreadSafe>(P);
+	return true;
+}
+
+bool UPurpleSubsystem::IsConfigured() const { return Handle.IsValid(); }
+
+FString UPurpleSubsystem::DeviceId() const
+{
+	if (!Handle) return FString();
+	FScopeLock L(&Handle->Lock);
+	return Str(purple_device_id(Handle->P));
+}
+
+FPurpleState UPurpleSubsystem::NotConfigured() const
+{
+	FPurpleState S;
+	S.Reason = EPurpleReason::Server;
+	S.ReasonName = TEXT("server");
+	S.Message = TEXT("purple isn't configured. Call Configure first.");
+	return S;
+}
+
+FPurpleState UPurpleSubsystem::Status()
+{
+	if (!Handle) return NotConfigured();
+	FPurpleState S;
+	{
+		FScopeLock L(&Handle->Lock);
+		S = ToState(purple_status(Handle->P));
+	}
+	Received(S);
+	return S;
+}
+
+void UPurpleSubsystem::RunState(TFunction<FPurpleState(FPurpleHandle&)> Work, FOnPurpleChecked Done)
+{
+	if (!Handle)
+	{
+		Done.ExecuteIfBound(NotConfigured());
+		return;
+	}
+	TSharedPtr<FPurpleHandle, ESPMode::ThreadSafe> H = Handle;
+	TWeakObjectPtr<UPurpleSubsystem> Self(this);
+	Async(EAsyncExecution::ThreadPool, [H, Self, Work = MoveTemp(Work), Done = MoveTemp(Done)]() mutable
+	{
+		FPurpleState S;
+		{
+			FScopeLock L(&H->Lock);
+			S = Work(*H);
+		}
+		AsyncTask(ENamedThreads::GameThread, [Self, S, Done = MoveTemp(Done)]()
+		{
+			if (Self.IsValid()) Self->Received(S);
+			Done.ExecuteIfBound(S);
+		});
+	});
+}
+
+void UPurpleSubsystem::RunDone(TFunction<bool(FPurpleHandle&, FString&)> Work, FOnPurpleDone Done)
+{
+	if (!Handle)
+	{
+		Done.ExecuteIfBound(false, NotConfigured().Message);
+		return;
+	}
+	TSharedPtr<FPurpleHandle, ESPMode::ThreadSafe> H = Handle;
+	Async(EAsyncExecution::ThreadPool, [H, Work = MoveTemp(Work), Done = MoveTemp(Done)]() mutable
+	{
+		FString Message;
+		bool bOk;
+		{
+			FScopeLock L(&H->Lock);
+			bOk = Work(*H, Message);
+		}
+		AsyncTask(ENamedThreads::GameThread, [bOk, Message, Done = MoveTemp(Done)]() { Done.ExecuteIfBound(bOk, Message); });
+	});
+}
+
+void UPurpleSubsystem::Check(FOnPurpleChecked Done)
+{
+	RunState([](FPurpleHandle& H) { return ToState(purple_check(H.P)); }, MoveTemp(Done));
+}
+
+void UPurpleSubsystem::Activate(const FString& LicenseKey, FOnPurpleChecked Done)
+{
+	const FString Key = LicenseKey;
+	RunState([Key](FPurpleHandle& H)
+	{
+		const FTCHARToUTF8 U(*Key);
+		return ToState(purple_activate(H.P, reinterpret_cast<const char*>(U.Get())));
+	}, MoveTemp(Done));
+}
+
+void UPurpleSubsystem::StartTrial(FOnPurpleChecked Done)
+{
+	RunState([](FPurpleHandle& H) { return ToState(purple_start_trial(H.P)); }, MoveTemp(Done));
+}
+
+void UPurpleSubsystem::Release(FOnPurpleDone Done)
+{
+	if (UGameInstance* GI = GetGameInstance()) GI->GetTimerManager().ClearTimer(Heartbeat);
+	RunDone([](FPurpleHandle& H, FString& Message)
+	{
+		char Msg[512] = {0};
+		const bool bOk = purple_release(H.P, Msg, sizeof Msg) == 1;
+		Message = Str(Msg);
+		return bOk;
+	}, MoveTemp(Done));
+}
+
+void UPurpleSubsystem::Deactivate(FOnPurpleDone Done)
+{
+	if (UGameInstance* GI = GetGameInstance()) GI->GetTimerManager().ClearTimer(Heartbeat);
+	RunDone([](FPurpleHandle& H, FString& Message)
+	{
+		char Msg[512] = {0};
+		const bool bOk = purple_deactivate(H.P, Msg, sizeof Msg) == 1;
+		Message = Str(Msg);
+		return bOk;
+	}, MoveTemp(Done));
+}
+
+void UPurpleSubsystem::Received(const FPurpleState& S)
+{
+	const bool bChanged = !bHaveState || LastState.bValid != S.bValid || LastState.Reason != S.Reason;
+	LastState = S;
+	bHaveState = true;
+	if (bChanged) OnLicenseChanged.Broadcast(S);
+
+	// Floating keys: keep checking in while the game runs. While every seat is taken, or purple can't be reached, try
+	// again every minute.
+	UGameInstance* GI = GetGameInstance();
+	if (!GI) return;
+	FTimerManager& Timers = GI->GetTimerManager();
+	Timers.ClearTimer(Heartbeat);
+	if (S.bFloating && !S.LicenseKey.IsEmpty() && (S.bValid || S.Reason == EPurpleReason::NoSeats || S.bOffline))
+	{
+		const int32 Every = S.bValid && !S.bOffline ? FMath::Max(60, S.HeartbeatSeconds) : 60;
+		TWeakObjectPtr<UPurpleSubsystem> Self(this);
+		Timers.SetTimer(Heartbeat, FTimerDelegate::CreateLambda([Self]()
+		{
+			if (Self.IsValid()) Self->Check(FOnPurpleChecked());
+		}), static_cast<float>(Every), false);
+	}
+}
+
+void UPurpleSubsystem::Deinitialize()
+{
+	if (UGameInstance* GI = GetGameInstance()) GI->GetTimerManager().ClearTimer(Heartbeat);
+	// Floating keys: give the seat back as the game quits, so another computer can use it right away.
+	if (Handle && LastState.bFloating && LastState.bValid)
+	{
+		FScopeLock L(&Handle->Lock);
+		char Msg[256] = {0};
+		purple_release(Handle->P, Msg, sizeof Msg);
+	}
+	Handle.Reset();
+	Super::Deinitialize();
+}

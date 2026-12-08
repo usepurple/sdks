@@ -1,0 +1,15 @@
+{
+  "name": "dev.usepurple.sdk",
+  "version": "1.0.0",
+  "displayName": "purple",
+  "description": "purple licensing for Unity games and apps: activation, offline play with signed replies, trials, floating seats and update checks.",
+  "unity": "2021.3",
+  "documentationUrl": "https://usepurple.dev/sdks/unity",
+  "license": "MIT",
+  "licensesUrl": "https://usepurple.dev/legal/sdk-license",
+  "keywords": ["licensing", "license key", "activation", "drm", "updates"],
+  "author": { "name": "Fuse Labs", "url": "https://usepurple.dev" },
+  "samples": [
+    { "displayName": "License check", "description": "Checks the license at launch and shows a key entry field when it isn't valid.", "path": "Samples~/LicenseCheck" }
+  ]
+}

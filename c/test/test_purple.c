@@ -1,0 +1,242 @@
+/* Tests for the purple C SDK. Shared vectors always run; the live part runs when PURPLE_FIXTURE names a fixture file
+ * describing a purple test workspace (see testdata/README.md). */
+#include "purple.h"
+#include "../src/purple_internal.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+void purple_test_set_now(purple_t *p, long long unix_seconds);
+
+static int failures = 0, checks = 0;
+#define CHECK(cond, ...) do { checks++; if (!(cond)) { failures++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
+
+static char *slurp(const char *path) {
+    FILE *f = fopen(path, "rb");
+    pp_buf b = {0};
+    char chunk[4096];
+    size_t n;
+    if (!f) return NULL;
+    while ((n = fread(chunk, 1, sizeof chunk, f)) > 0) pp_buf_add(&b, chunk, n);
+    fclose(f);
+    return b.s;
+}
+static void put(const char *path, const char *text) { FILE *f = fopen(path, "wb"); fputs(text, f); fclose(f); }
+
+static void sha_vectors(void) {
+    pp_sha256 a; pp_sha512 b; uint8_t h[64]; char hexs[129]; int i;
+    pp_sha256_init(&a); pp_sha256_update(&a, "abc", 3); pp_sha256_final(&a, h);
+    for (i = 0; i < 32; i++) sprintf(hexs + i * 2, "%02x", h[i]);
+    CHECK(!strcmp(hexs, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"), "sha256(abc) = %s", hexs);
+    pp_sha512_init(&b); pp_sha512_update(&b, "abc", 3); pp_sha512_final(&b, h);
+    for (i = 0; i < 64; i++) sprintf(hexs + i * 2, "%02x", h[i]);
+    CHECK(!strcmp(hexs, "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f"), "sha512(abc) = %s", hexs);
+    {
+        char *big = malloc(1000000); memset(big, 'a', 1000000);
+        pp_sha256_init(&a); pp_sha256_update(&a, big, 1000000); pp_sha256_final(&a, h); free(big);
+        for (i = 0; i < 32; i++) sprintf(hexs + i * 2, "%02x", h[i]);
+        CHECK(!strcmp(hexs, "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"), "sha256(million a) = %s", hexs);
+    }
+    CHECK(pp_parse_time("2026-12-15T12:00:00.000Z") == 1797336000LL, "parse time %lld", pp_parse_time("2026-12-15T12:00:00.000Z"));
+    { char t[32]; pp_format_time(1797336000LL, t); CHECK(!strcmp(t, "2026-12-15T12:00:00.000Z"), "format time %s", t); }
+}
+
+static void shared_vectors(const char *dir) {
+    char path[1024], *text;
+    pj *v;
+    const pj *dev, *sig;
+    char id[65];
+    const char *keys[2];
+    snprintf(path, sizeof path, "%s/vectors.json", dir);
+    text = slurp(path);
+    v = pj_parse(text);
+    CHECK(v != NULL, "vectors.json parses");
+    if (!v) return;
+    dev = pj_get(v, "device"); sig = pj_get(v, "signature");
+    purple_device_id_for(pj_str(dev, "product_id"), pj_str(dev, "machine_id"), id);
+    CHECK(!strcmp(id, pj_str(dev, "expected")), "device id %s", id);
+    keys[0] = pj_str(sig, "public_key"); keys[1] = pj_str(sig, "other_public_key");
+    CHECK(purple_verify_signature(pj_str(sig, "payload"), pj_str(sig, "signature"), keys, 1), "good signature");
+    CHECK(purple_verify_signature(pj_str(sig, "payload"), pj_str(sig, "signature"), keys + 1, 1) == 0, "wrong key refused");
+    { const char *both[2] = {keys[1], keys[0]}; CHECK(purple_verify_signature(pj_str(sig, "payload"), pj_str(sig, "signature"), both, 2), "any of two keys"); }
+    CHECK(purple_verify_signature(pj_str(sig, "tampered_payload"), pj_str(sig, "signature"), keys, 1) == 0, "tampered refused");
+
+    /* Offline decisions from the vector reply. */
+    {
+        const char *store = "/tmp/purple-c-test-store.json";
+        pp_buf b = {0};
+        purple_config cfg; purple_t *p; purple_state s; char err[200];
+        memset(&cfg, 0, sizeof cfg);
+        cfg.product_id = "prod_test"; cfg.public_keys = keys; cfg.public_key_count = 1; cfg.app_version = "1.0.0";
+        cfg.store_path = store; cfg.machine_id = "abc-123"; cfg.api_base = "http://127.0.0.1:9";
+        pp_buf_adds(&b, "{\"v\":1,\"license_key\":\"K\",\"instance_id\":\"inst-1\",\"payload\":"); pp_buf_json_string(&b, pj_str(sig, "payload"));
+        pp_buf_adds(&b, ",\"signature\":"); pp_buf_json_string(&b, pj_str(sig, "signature")); pp_buf_adds(&b, ",\"latest_seen\":null,\"beta\":false,\"beta_allowed\":null}");
+        put(store, b.s); pp_buf_free(&b);
+        p = purple_new(&cfg, err, sizeof err);
+        purple_test_set_now(p, pp_parse_time("2026-12-05T00:00:00Z"));
+        s = purple_status(p); CHECK(s.valid && s.offline, "valid offline (%s)", purple_reason_name(s.reason));
+        CHECK(!strcmp(s.tier, "Standard") && s.activation_limit == 2 && s.activation_usage == 1, "fields");
+        s = purple_check(p); CHECK(s.valid && s.offline, "no network: saved reply used (%s)", purple_reason_name(s.reason));
+        purple_test_set_now(p, pp_parse_time("2026-12-16T00:00:00Z"));
+        s = purple_status(p); CHECK(s.reason == PURPLE_OFFLINE_TOO_LONG, "offline too long (%s)", purple_reason_name(s.reason));
+        purple_test_set_now(p, pp_parse_time("2026-12-05T00:00:00Z"));
+        s = purple_status(p); CHECK(s.reason == PURPLE_CLOCK_CHANGED, "clock changed (%s)", purple_reason_name(s.reason));
+        purple_free(p);
+        cfg.machine_id = "other-mac"; p = purple_new(&cfg, err, sizeof err); purple_test_set_now(p, pp_parse_time("2026-12-20T00:00:00Z"));
+        s = purple_status(p); CHECK(s.reason == PURPLE_WRONG_DEVICE, "wrong device (%s)", purple_reason_name(s.reason)); purple_free(p);
+        cfg.machine_id = "abc-123"; cfg.product_id = "prod_other"; p = purple_new(&cfg, err, sizeof err);
+        s = purple_status(p); CHECK(s.reason == PURPLE_WRONG_PRODUCT, "wrong product (%s)", purple_reason_name(s.reason)); purple_free(p);
+        cfg.product_id = "prod_test"; cfg.public_keys = keys + 1; p = purple_new(&cfg, err, sizeof err);
+        s = purple_status(p); CHECK(s.reason == PURPLE_BAD_SIGNATURE, "bad signature (%s)", purple_reason_name(s.reason)); purple_free(p);
+        cfg.public_key_count = 0; CHECK(purple_new(&cfg, err, sizeof err) == NULL && strstr(err, "public signing key"), "keys required");
+        remove(store);
+    }
+    /* Offline activation: the request file, and importing a license file. */
+    {
+        const char *store = "/tmp/purple-c-test-offline.json";
+        pp_buf b = {0};
+        purple_config cfg; purple_t *p; purple_state s; char err[200]; char *req; pj *rj;
+        memset(&cfg, 0, sizeof cfg);
+        cfg.product_id = "prod_test"; cfg.public_keys = keys; cfg.public_key_count = 1; cfg.app_version = "1.0.0";
+        cfg.store_path = store; cfg.machine_id = "abc-123"; cfg.api_base = "http://127.0.0.1:9"; cfg.device_name = "Lab \"PC\"";
+        remove(store);
+        p = purple_new(&cfg, err, sizeof err);
+        purple_test_set_now(p, pp_parse_time("2026-12-05T00:00:00Z"));
+        req = purple_offline_request(p); rj = pj_parse(req);
+        CHECK(rj && !strcmp(pj_str(rj, "format"), "purple-activation-request") && !strcmp(pj_str(rj, "fingerprint"), purple_device_id(p)) && !strcmp(pj_str(rj, "instance_name"), "Lab \"PC\"") && !strcmp(pj_str(rj, "created_at"), "2026-12-05T00:00:00Z"), "request file: %s", req);
+        pj_free(rj); free(req);
+        s = purple_import_license_file(p, "hello"); CHECK(!s.valid && s.reason == PURPLE_BAD_SIGNATURE, "junk refused");
+        pp_buf_adds(&b, "{\"format\":\"purple-license\",\"v\":1,\"license_key\":\"K\",\"instance_id\":\"inst-1\",\"payload\":"); pp_buf_json_string(&b, pj_str(sig, "tampered_payload"));
+        pp_buf_adds(&b, ",\"signature\":"); pp_buf_json_string(&b, pj_str(sig, "signature")); pp_buf_adds(&b, "}");
+        s = purple_import_license_file(p, b.s); CHECK(s.reason == PURPLE_BAD_SIGNATURE, "tampered file refused");
+        s = purple_status(p); CHECK(s.reason == PURPLE_NO_LICENSE, "nothing saved after a bad file (%s)", purple_reason_name(s.reason));
+        pp_buf_free(&b);
+        pp_buf_adds(&b, "{\"format\":\"purple-license\",\"v\":1,\"license_key\":\"K\",\"instance_id\":\"inst-1\",\"payload\":"); pp_buf_json_string(&b, pj_str(sig, "payload"));
+        pp_buf_adds(&b, ",\"signature\":"); pp_buf_json_string(&b, pj_str(sig, "signature")); pp_buf_adds(&b, "}");
+        purple_free(p); cfg.machine_id = "other-mac"; p = purple_new(&cfg, err, sizeof err); purple_test_set_now(p, pp_parse_time("2026-12-05T00:00:00Z"));
+        s = purple_import_license_file(p, b.s); CHECK(s.reason == PURPLE_WRONG_DEVICE, "another computer refused (%s)", purple_reason_name(s.reason));
+        purple_free(p); cfg.machine_id = "abc-123"; p = purple_new(&cfg, err, sizeof err); purple_test_set_now(p, pp_parse_time("2026-12-05T00:00:00Z"));
+        s = purple_import_license_file(p, b.s); CHECK(s.valid && !strcmp(s.license_key, "K"), "imported (%s)", purple_reason_name(s.reason));
+        s = purple_status(p); CHECK(s.valid, "and saved (%s)", purple_reason_name(s.reason));
+        pp_buf_free(&b); purple_free(p); remove(store);
+    }
+    pj_free(v); free(text);
+}
+
+static void live(const char *fixture) {
+    char *text = slurp(fixture);
+    pj *f = pj_parse(text);
+    const pj *keys, *k;
+    const char *key0, *key1, *pubk[1];
+    purple_config cfg;
+    purple_t *p, *q;
+    purple_state s;
+    char err[256], first_instance[64];
+    const char *store = "/tmp/purple-c-live.json", *store2 = "/tmp/purple-c-live2.json";
+    if (!f) { printf("live: no fixture\n"); return; }
+    keys = pj_get(f, "keys"); k = keys->child; key0 = k->str; key1 = k->next->str;
+    pubk[0] = pj_str(f, "publicKey");
+    remove(store); remove(store2);
+    memset(&cfg, 0, sizeof cfg);
+    cfg.product_id = pj_str(f, "productId"); cfg.public_keys = pubk; cfg.public_key_count = 1; cfg.app_version = "1.0.0";
+    cfg.api_base = pj_str(f, "api"); cfg.store_path = store; cfg.machine_id = "c-mac-a"; cfg.device_name = "C Test Mac";
+    p = purple_new(&cfg, err, sizeof err);
+    s = purple_status(p); CHECK(s.reason == PURPLE_NO_LICENSE, "nothing yet");
+    s = purple_activate(p, "PRPL-NOPE-NOPE-NOPE"); CHECK(!s.valid && s.reason == PURPLE_NO_LICENSE && strstr(s.message, "not found"), "wrong key: %s", s.message);
+    s = purple_activate(p, pj_str(f, "otherKey")); CHECK(s.reason == PURPLE_NO_LICENSE, "other product's key");
+    s = purple_activate(p, key0); CHECK(s.valid && !s.offline && s.activation_usage == 1, "activate: %s %s", purple_reason_name(s.reason), s.message);
+    strcpy(first_instance, s.instance_id);
+    CHECK(strstr(s.license_json, purple_device_id(p)) != NULL, "signed reply names this device");
+    s = purple_status(p); CHECK(s.valid && s.offline, "offline after activation");
+    s = purple_check(p); CHECK(s.valid && !s.offline, "online check");
+    /* Reinstall on the same machine: same seat. */
+    cfg.store_path = store2; q = purple_new(&cfg, err, sizeof err);
+    s = purple_activate(q, key0); CHECK(s.valid && !strcmp(s.instance_id, first_instance) && s.activation_usage == 1, "reinstall reuses the seat");
+    purple_free(q); remove(store2);
+    /* Two more machines: the second fits, the third doesn't. */
+    cfg.machine_id = "c-mac-b"; q = purple_new(&cfg, err, sizeof err); s = purple_activate(q, key0); CHECK(s.valid && s.activation_usage == 2, "second seat"); purple_free(q); remove(store2);
+    cfg.machine_id = "c-mac-c"; q = purple_new(&cfg, err, sizeof err); s = purple_activate(q, key0); CHECK(!s.valid && strstr(s.message, "activation limit"), "third refused: %s", s.message); purple_free(q); remove(store2);
+    /* A wrong key typed later doesn't sign the person out. */
+    s = purple_activate(p, "PRPL-NOPE-NOPE-NOPE"); s = purple_status(p); CHECK(s.valid, "still valid after a typo");
+    /* Updates and the beta toggle. */
+    {
+        purple_update u = purple_check_for_updates(p, 0, "linux", "x64");
+        CHECK(!u.error[0] && u.available && !strcmp(u.version, "2.0.0") && !strcmp(u.install, "in_app") && strlen(u.sha256) == 64, "update: %s %s", u.error, u.version);
+        CHECK(u.notes_html && strstr(u.notes_html, "<li>Faster</li>"), "notes html");
+        CHECK(u.beta_allowed && purple_beta_allowed(p) == 1, "beta allowed");
+        purple_update_free(&u);
+        purple_set_beta(p, 1); CHECK(purple_beta(p) == 1, "beta saved");
+        u = purple_check_for_updates(p, -1, "linux", "x64");
+        CHECK(!strcmp(u.channel, "beta") && !strcmp(u.version, "2.1.0-beta.1"), "beta channel: %s", u.version);
+        purple_update_free(&u);
+    }
+    /* Deactivate frees the seat. */
+    { char msg[256]; CHECK(purple_deactivate(p, msg, sizeof msg) == 1, "deactivate: %s", msg); }
+    s = purple_status(p); CHECK(s.reason == PURPLE_NO_LICENSE, "forgotten after deactivate");
+    CHECK(purple_beta(p) == 1, "beta choice kept after deactivate");
+    purple_free(p);
+    /* Free trial: starts, works offline, a reinstall gets the same one, a key replaces it. */
+    {
+        purple_state t1, t2;
+        char first[64];
+        cfg.machine_id = "c-trial"; cfg.store_path = store2; remove(store2);
+        q = purple_new(&cfg, err, sizeof err);
+        t1 = purple_start_trial(q); CHECK(t1.valid && t1.trial && !t1.license_key[0], "trial starts (%s %s)", purple_reason_name(t1.reason), t1.message);
+        snprintf(first, sizeof first, "%s", t1.instance_id);
+        t2 = purple_status(q); CHECK(t2.valid && t2.trial && t2.offline, "trial works offline");
+        t2 = purple_check(q); CHECK(t2.valid && t2.trial && !strcmp(t2.instance_id, first), "check refreshes the trial");
+        purple_free(q); remove(store2); q = purple_new(&cfg, err, sizeof err);
+        t2 = purple_start_trial(q); CHECK(t2.valid && !strcmp(t2.instance_id, first) && !strcmp(t2.expires_at, t1.expires_at), "reinstall: same trial");
+        t2 = purple_activate(q, key1); CHECK(t2.valid && !t2.trial, "a key replaces the trial");
+        t2 = purple_status(q); CHECK(t2.valid && !t2.trial, "and stays");
+        purple_free(q); remove(store2);
+    }
+    /* No network at all. */
+    cfg.machine_id = "c-mac-d"; cfg.store_path = store; remove(store);
+    p = purple_new(&cfg, err, sizeof err); s = purple_activate(p, key1); CHECK(s.valid, "activate key 2"); purple_free(p);
+    cfg.api_base = "http://127.0.0.1:9"; p = purple_new(&cfg, err, sizeof err);
+    s = purple_check(p); CHECK(s.valid && s.offline, "unreachable: saved reply");
+    purple_free(p); remove(store);
+    pj_free(f); free(text);
+}
+
+/* Floating keys, against a local purple with a 1-seat floating key: PURPLE_FLOAT="api|product|key|publicKey". */
+static void floating(const char *spec) {
+    char buf[1024], *parts[4], *t, err[256], msg[256];
+    const char *keys[1];
+    int n = 0;
+    purple_config cfg;
+    purple_t *a, *b;
+    purple_state s;
+    const char *sa = "/tmp/purple-c-float-a.json", *sb = "/tmp/purple-c-float-b.json";
+    snprintf(buf, sizeof buf, "%s", spec);
+    for (t = strtok(buf, "|"); t && n < 4; t = strtok(NULL, "|")) parts[n++] = t;
+    if (n != 4) { CHECK(0, "PURPLE_FLOAT has 4 parts"); return; }
+    keys[0] = parts[3];
+    remove(sa); remove(sb);
+    memset(&cfg, 0, sizeof cfg);
+    cfg.product_id = parts[1]; cfg.public_keys = keys; cfg.public_key_count = 1; cfg.app_version = "1.0.0"; cfg.api_base = parts[0];
+    cfg.machine_id = "c-float-a"; cfg.device_name = "C A"; cfg.store_path = sa; a = purple_new(&cfg, err, sizeof err);
+    cfg.machine_id = "c-float-b"; cfg.device_name = "C B"; cfg.store_path = sb; b = purple_new(&cfg, err, sizeof err);
+    s = purple_activate(a, parts[2]); CHECK(s.valid && s.floating && s.heartbeat_seconds >= 60 && s.lease_expires_at[0], "floating: A takes the seat");
+    s = purple_activate(b, parts[2]); CHECK(!s.valid && s.reason == PURPLE_NO_SEATS, "floating: B finds it taken");
+    s = purple_check(a); CHECK(s.valid, "floating: A checks in");
+    CHECK(purple_release(a, msg, sizeof msg), "floating: A gives it back");
+    s = purple_check(b); CHECK(s.valid, "floating: B's next check takes it");
+    s = purple_check(a); CHECK(!s.valid && s.reason == PURPLE_NO_SEATS, "floating: A's next launch finds it taken");
+    CHECK(purple_release(b, msg, sizeof msg), "floating: B gives it back");
+    s = purple_check(a); CHECK(s.valid, "floating: A gets it");
+    purple_release(a, msg, sizeof msg);
+    purple_free(a); purple_free(b); remove(sa); remove(sb);
+}
+
+int main(int argc, char **argv) {
+    const char *dir = argc > 1 ? argv[1] : "../testdata";
+    const char *fixture = getenv("PURPLE_FIXTURE");
+    sha_vectors();
+    shared_vectors(dir);
+    if (fixture) live(fixture);
+    if (getenv("PURPLE_FLOAT")) floating(getenv("PURPLE_FLOAT"));
+    printf("%d/%d checks passed\n", checks - failures, checks);
+    return failures ? 1 : 0;
+}

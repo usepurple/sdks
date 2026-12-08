@@ -1,0 +1,115 @@
+//! The shared vectors every purple SDK passes (testdata/vectors.json), offline decisions from a saved reply, and
+//! offline activation.
+use serde_json::Value;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use usepurple::{device_id_for, verify_signature, Config, MemoryStore, Purple, Reason, Store};
+
+fn vectors() -> Value {
+    serde_json::from_str(&std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../testdata/vectors.json")).unwrap()).unwrap()
+}
+fn at(day: &str) -> SystemTime {
+    // "2026-12-05" at midnight UTC.
+    let p: Vec<i64> = day.split('-').map(|x| x.parse().unwrap()).collect();
+    let (y, m, d) = (if p[1] <= 2 { p[0] - 1 } else { p[0] }, p[1], p[2]);
+    let era = y / 400;
+    let yoe = y - era * 400;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let days = era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468;
+    UNIX_EPOCH + Duration::from_secs((days * 86_400) as u64)
+}
+
+struct Shared(Arc<MemoryStore>);
+impl Store for Shared {
+    fn read(&self) -> Option<String> { self.0.read() }
+    fn write(&self, t: &str) { self.0.write(t) }
+    fn remove(&self) { self.0.remove() }
+}
+
+#[test]
+fn signatures_and_device() {
+    let v = vectors();
+    let sig = &v["signature"];
+    let (key, other) = (sig["public_key"].as_str().unwrap(), sig["other_public_key"].as_str().unwrap());
+    let (payload, signature) = (sig["payload"].as_str().unwrap(), sig["signature"].as_str().unwrap());
+    assert!(verify_signature(payload, signature, &[key]));
+    assert!(!verify_signature(payload, signature, &[other]));
+    assert!(verify_signature(payload, signature, &[other, key]));
+    assert!(!verify_signature(sig["tampered_payload"].as_str().unwrap(), signature, &[key]));
+    let d = &v["device"];
+    assert_eq!(device_id_for(d["product_id"].as_str().unwrap(), d["machine_id"].as_str().unwrap()), d["expected"].as_str().unwrap());
+}
+
+#[test]
+fn config_needs_a_key() {
+    let e = Purple::new(Config::new("prod_test", Vec::<String>::new(), "1.0.0")).unwrap_err();
+    assert!(e.0.contains("public signing key"), "{e}");
+}
+
+#[test]
+fn offline_decisions() {
+    let v = vectors();
+    let sig = &v["signature"];
+    let (key, other) = (sig["public_key"].as_str().unwrap(), sig["other_public_key"].as_str().unwrap());
+    let saved = serde_json::json!({ "v": 1, "license_key": "K", "instance_id": "inst-1", "payload": sig["payload"], "signature": sig["signature"], "latest_seen": null, "beta": false, "beta_allowed": null }).to_string();
+    let now = Arc::new(Mutex::new(at("2026-12-05")));
+    let mk = |product: &str, machine: &str, keys: &[&str], store: Arc<MemoryStore>| {
+        let n = now.clone();
+        Purple::new(Config::new(product, keys.iter().map(|k| k.to_string()), "1.0.0").api_base("http://127.0.0.1:9").machine_id(machine)
+            .store(Shared(store)).clock(move || *n.lock().unwrap())).unwrap()
+    };
+    let store = Arc::new(MemoryStore::new());
+    store.write(&saved);
+    let p = mk("prod_test", "abc-123", &[key], store.clone());
+    let s = p.status();
+    assert!(s.valid && s.offline, "{:?}", s.reason);
+    let lic = s.license.as_ref().unwrap();
+    assert_eq!((lic.tier.as_str(), lic.activation_limit, lic.activation_usage), ("Standard", Some(2), 1));
+    let s = p.check();
+    assert!(s.valid && s.offline, "no network: the saved reply is used ({:?})", s.reason);
+    *now.lock().unwrap() = at("2026-12-16");
+    assert_eq!(p.status().reason, Some(Reason::OfflineTooLong));
+    *now.lock().unwrap() = at("2026-12-05");
+    assert_eq!(p.status().reason, Some(Reason::ClockChanged));
+
+    let fresh = || { let s = Arc::new(MemoryStore::new()); s.write(&saved); s };
+    *now.lock().unwrap() = at("2026-12-05");
+    assert_eq!(mk("prod_test", "other-mac", &[key], fresh()).status().reason, Some(Reason::WrongDevice));
+    assert_eq!(mk("prod_other", "abc-123", &[key], fresh()).status().reason, Some(Reason::WrongProduct));
+    assert_eq!(mk("prod_test", "abc-123", &[other], fresh()).status().reason, Some(Reason::BadSignature));
+    let p = mk("prod_test", "abc-123", &[key], fresh());
+    p.forget();
+    assert_eq!(p.status().reason, Some(Reason::NoLicense));
+}
+
+#[test]
+fn offline_activation() {
+    let v = vectors();
+    let sig = &v["signature"];
+    let key = sig["public_key"].as_str().unwrap();
+    let mk = |machine: &str, store: Arc<MemoryStore>| {
+        Purple::new(Config::new("prod_test", [key], "1.0.0").api_base("http://127.0.0.1:9").machine_id(machine).device_name("Lab \"PC\"")
+            .store(Shared(store)).clock(|| at("2026-12-05"))).unwrap()
+    };
+    let store = Arc::new(MemoryStore::new());
+    let p = mk("abc-123", store.clone());
+    let req: Value = serde_json::from_str(&p.offline_request()).unwrap();
+    assert_eq!(req["format"], "purple-activation-request");
+    assert_eq!(req["fingerprint"], p.device_id().as_str());
+    assert_eq!(req["instance_name"], "Lab \"PC\"");
+    assert_eq!(req["created_at"], "2026-12-05T00:00:00.000Z");
+    assert_eq!(p.import_license_file("hello").reason, Some(Reason::BadSignature));
+    let file = |payload: &Value| serde_json::json!({ "format": "purple-license", "v": 1, "license_key": "K", "instance_id": "inst-1", "payload": payload, "signature": sig["signature"] }).to_string();
+    assert_eq!(p.import_license_file(&file(&sig["tampered_payload"])).reason, Some(Reason::BadSignature));
+    assert_eq!(p.status().reason, Some(Reason::NoLicense), "nothing saved after a bad file");
+    assert_eq!(mk("other-mac", Arc::new(MemoryStore::new())).import_license_file(&file(&sig["payload"])).reason, Some(Reason::WrongDevice));
+    let s = p.import_license_file(&file(&sig["payload"]));
+    assert!(s.valid && s.license_key.as_deref() == Some("K"), "{:?}", s.reason);
+    assert!(p.status().valid, "and saved");
+}
+
+#[test]
+fn reason_names() {
+    assert_eq!(Reason::OfflineTooLong.as_str(), "offline_too_long");
+    assert_eq!(serde_json::to_string(&Reason::NoSeats).unwrap(), "\"no_seats\"");
+}

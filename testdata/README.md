@@ -1,0 +1,28 @@
+# Test data
+
+`vectors.json` holds the shared test vectors every purple SDK passes: a device fingerprint, an Ed25519-signed reply
+(with a tampered copy and a wrong key), and the license inside it. Each SDK's offline tests read it.
+
+## Live tests
+
+Each SDK also has live tests that activate, check and deactivate real keys. They run when `PURPLE_FIXTURE` names a JSON
+file describing a test workspace (for Node, `node/test/.fixture.json`):
+
+```json
+{
+  "api": "https://api.usepurple.dev",
+  "productId": "prod_...",
+  "otherProductId": "prod_...",
+  "publicKey": "the workspace's public signing key",
+  "keys": ["three fresh keys on a tier that allows 2 devices and 14 days offline"],
+  "otherKey": "a key for the other product",
+  "tierId": "tier_...",
+  "licenseIds": ["the three keys' license IDs"]
+}
+```
+
+The Node tests also suspend and restore a key through the dashboard, so their fixture adds `app` (the dashboard address),
+`cookie` and `headers` for a signed-in session.
+
+The product should have a free trial turned on and a published 2.0.0 release with a linux/x64 file. Use test mode keys,
+and fresh keys for each run.

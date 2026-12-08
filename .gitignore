@@ -1,0 +1,18 @@
+# Builds
+build*/
+target/
+dist/
+node_modules/
+bin/
+obj/
+.build/
+*.o
+*.a
+__pycache__/
+*.egg-info/
+Cargo.lock
+CMakeUserPresets.json
+# Local test settings
+*.fixture.json
+.fixture.json
+c/test/test_purple

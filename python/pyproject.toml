@@ -1,0 +1,32 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "usepurple"
+version = "1.0.0"
+description = "purple licensing for Python apps and tools: activation, offline checks with signed replies, trials, floating seats and updates."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Fuse Labs", email = "support@fuselabssoftware.com" }]
+requires-python = ">=3.9"
+keywords = ["licensing", "license key", "activation", "ed25519", "updates"]
+classifiers = [
+  "Development Status :: 5 - Production/Stable",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.9",
+  "Operating System :: MacOS",
+  "Operating System :: Microsoft :: Windows",
+  "Operating System :: POSIX :: Linux",
+  "Typing :: Typed",
+]
+dependencies = []
+
+[project.optional-dependencies]
+# Faster signature checks; the built-in checker is used without it.
+fast = ["cryptography>=41"]
+
+[project.urls]
+Homepage = "https://usepurple.dev/sdks/python"
+Documentation = "https://usepurple.dev/docs/"

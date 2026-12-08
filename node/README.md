@@ -1,0 +1,32 @@
+# @usepurple/sdk
+
+purple licensing and updates for Electron and Node apps. No dependencies; Node 18 or later.
+
+```js
+import { Purple, FileStore } from "@usepurple/sdk";
+
+const purple = new Purple({
+  productId: "prod_...",              // the product's page in the dashboard
+  publicKeys: ["YOUR_PUBLIC_KEY"],            // Settings, Developers, Signing keys
+  appVersion: app.getVersion(),
+  store: new FileStore(join(app.getPath("userData"), "license.json")), // Electron: keep it with the app's data
+});
+
+// When the person enters their key:
+const s = await purple.activate(key);
+if (!s.valid) showError(s.message);
+
+// At launch: online when possible, the signed saved reply when not.
+const now = await purple.check();
+if (!now.valid) openLicenseWindow(now.reason, now.message);
+
+// Updates, with the app's own Beta toggle:
+betaCheckbox.hidden = !(await purple.checkForUpdates()).betaAllowed;
+purple.beta = betaCheckbox.checked;
+const u = await purple.checkForUpdates();
+if (u.available && u.update.install === "in_app") await purple.downloadUpdate(u.update, join(tmp, u.update.file.filename));
+else if (u.available) shell.openExternal(u.update.pageUrl);
+```
+
+Run the main process side (`check`, `activate`) in Electron's main process, not a renderer. `npm test` runs the tests;
+see `../README.md` for how every purple SDK behaves.

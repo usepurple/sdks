@@ -1,0 +1,21 @@
+{
+  "name": "@usepurple/sdk",
+  "version": "1.0.0",
+  "description": "purple licensing and updates for Electron and Node apps: activation, offline checks with signed replies, device identity, update checks and a Beta toggle.",
+  "license": "MIT",
+  "type": "module",
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js", "require": "./dist/index.cjs" }
+  },
+  "files": ["dist", "README.md"],
+  "engines": { "node": ">=18.17" },
+  "scripts": {
+    "build": "tsc -p tsconfig.json && node build-cjs.mjs",
+    "test": "npm run build && node --test test/*.test.mjs"
+  },
+  "homepage": "https://usepurple.dev",
+  "keywords": ["licensing", "license-keys", "electron", "updates", "purple"]
+}

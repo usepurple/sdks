@@ -1,0 +1,644 @@
+// purple for Mac apps. See ../../README.md for how every purple SDK behaves.
+//
+//     let purple = try Purple(productId: "prod_...", publicKeys: ["YOUR_PUBLIC_KEY"], appVersion: "2.4.1")
+//     let state = await purple.check()            // at launch
+//     if !state.valid { showLicenseWindow(state.message) }
+//
+// Sparkle: in your SPUUpdaterDelegate,
+//     func feedURLString(for updater: SPUUpdater) -> String? { purple.sparkleFeedURL.absoluteString }
+//     func allowedChannels(for updater: SPUUpdater) -> Set<String> { purple.sparkleAllowedChannels }
+// and bind your Beta checkbox to `purple.beta` (call updater.checkForUpdates() after changing it).
+
+import CryptoKit
+import Foundation
+import IOKit
+import Security
+
+public enum LicenseReason: String, Sendable {
+    case noLicense = "no_license", notActivated = "not_activated", expired, disabled, wrongProduct = "wrong_product",
+         wrongDevice = "wrong_device", offlineTooLong = "offline_too_long", clockChanged = "clock_changed",
+         badSignature = "bad_signature", server, noSeats = "no_seats", wrongVersion = "wrong_version",
+         noLaunches = "no_launches", activationLimit = "activation_limit"
+
+    /// The reason for a refusal purple explained with a stable error code.
+    static func from(code: String?, fallback: LicenseReason) -> LicenseReason {
+        guard let code = code else { return fallback }
+        switch code {
+        case "key_not_found": return .noLicense
+        case "instance_not_found": return .notActivated
+        case "disabled", "expired", "wrong_version", "no_launches", "activation_limit", "no_seats": return LicenseReason(rawValue: code) ?? fallback
+        default: return fallback
+        }
+    }
+}
+
+/// What purple signed about the license.
+public struct SignedLicense: @unchecked Sendable {
+    /// Every field, including ones this version of the SDK doesn't know yet (JSON values).
+    public let raw: [String: Any]
+    public var licenseId: String? { raw["license_id"] as? String }
+    public var productId: String? { raw["product_id"] as? String }
+    public var tierId: String? { raw["tier_id"] as? String }
+    public var tier: String? { raw["tier"] as? String }
+    /// active, inactive, expired or disabled.
+    public var status: String? { raw["status"] as? String }
+    public var isValid: Bool { raw["valid"] as? Bool ?? false }
+    public var instanceId: String? { raw["instance_id"] as? String }
+    public var device: String? { raw["device"] as? String }
+    public var activationLimit: Int? { (raw["activation_limit"] as? NSNumber)?.intValue }
+    public var activationUsage: Int { (raw["activation_usage"] as? NSNumber)?.intValue ?? 0 }
+    public var expiresAt: Date? { Purple.date(raw["expires_at"] as? String) }
+    public var launchLimit: Int? { (raw["launch_limit"] as? NSNumber)?.intValue }
+    public var launchesLeft: Int? { (raw["launches_left"] as? NSNumber)?.intValue }
+    public var checkedAt: Date? { Purple.date(raw["checked_at"] as? String) }
+    public var validUntil: Date? { Purple.date(raw["valid_until"] as? String) }
+    public var testMode: Bool { raw["test_mode"] as? Bool ?? false }
+    /// A floating key: this reply holds a seat until `leaseExpiresAt`. Purple checks in every `heartbeatSeconds` while the app runs.
+    public var isFloating: Bool { raw["floating"] as? Bool ?? false }
+    /// Set when purple refused the request this reply answers. Such a reply never grants anything: `isValid` is false.
+    public var errorCode: String? { raw["error_code"] as? String }
+    public var leaseExpiresAt: Date? { Purple.date(raw["lease_expires_at"] as? String) }
+    public var heartbeatSeconds: Int? { (raw["heartbeat_seconds"] as? NSNumber)?.intValue }
+    /// A free trial (startTrial), not a bought key. It ends at expiresAt.
+    public var isTrial: Bool { raw["trial"] as? Bool ?? false }
+}
+
+public struct LicenseState: Sendable {
+    /// Use the paid features.
+    public let valid: Bool
+    /// Why not, when `valid` is false.
+    public let reason: LicenseReason?
+    /// purple's own words, to show the person.
+    public let message: String?
+    /// Decided from the saved reply, not from purple just now.
+    public let offline: Bool
+    public let license: SignedLicense?
+    public let licenseKey: String?
+    /// Where to send the person if their key must be registered first.
+    public let registrationURL: URL?
+    /// When the saved reply stops working without going online.
+    public var validUntil: Date? { license?.validUntil }
+    /// purple's stable code when it refused this request just now (key_not_found, instance_not_found, expired, wrong_version, no_seats, ...).
+    /// The `message` text may change; these don't.
+    public internal(set) var errorCode: String? = nil
+}
+
+public struct UpdateFile: Sendable {
+    public let url: URL
+    public let filename: String
+    public let size: Int64
+    public let sha256: String
+    /// Sparkle's EdDSA signature, if the release has one.
+    public let edSignature: String?
+}
+
+public struct Update: Sendable {
+    public let version: String
+    public let build: String?
+    public let channel: String
+    public let notes: String
+    public let notesHTML: String
+    /// "in_app": download and install it. "manual": open `pageURL` (or the file) for the person.
+    public let install: String
+    public let pageURL: URL?
+    /// The person must update before using the app again.
+    public let critical: Bool
+    public let file: UpdateFile?
+}
+
+public struct UpdateCheck: Sendable {
+    public let available: Bool
+    public let update: Update?
+    public let channel: String
+    /// Show the Beta toggle only when this is true.
+    public let betaAllowed: Bool
+    public let blockedVersion: String?
+    public let blockedMessage: String?
+    public let error: String?
+}
+
+/// Where the SDK keeps its state. The default keeps the key in the Keychain and the rest in Application Support.
+public protocol PurpleStore: AnyObject {
+    func read() -> Data?
+    func write(_ data: Data)
+    func remove()
+}
+
+public final class MemoryStore: PurpleStore {
+    private var data: Data?
+    public init() {}
+    public func read() -> Data? { data }
+    public func write(_ d: Data) { data = d }
+    public func remove() { data = nil }
+}
+
+/// The license key in the Keychain; everything else (signed reply, beta choice) in a file only this user can read.
+public final class DefaultStore: PurpleStore {
+    let file: URL
+    let service: String
+    public init(productId: String, folder: URL? = nil) {
+        let base = folder ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("purple", isDirectory: true)
+        let safe = productId.unicodeScalars.map { CharacterSet.alphanumerics.contains($0) || "._-".unicodeScalars.contains($0) ? String($0) : "_" }.joined()
+        file = base.appendingPathComponent("\(safe).json")
+        service = "dev.usepurple.\(productId)"
+    }
+    private var keyQuery: [String: Any] { [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: "license_key"] }
+    private func readKey() -> String? {
+        var q = keyQuery
+        q[kSecReturnData as String] = true
+        var out: AnyObject?
+        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let d = out as? Data else { return nil }
+        return String(data: d, encoding: .utf8)
+    }
+    private func writeKey(_ key: String?) {
+        SecItemDelete(keyQuery as CFDictionary)
+        guard let key, !key.isEmpty else { return }
+        var q = keyQuery
+        q[kSecValueData as String] = Data(key.utf8)
+        q[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        SecItemAdd(q as CFDictionary, nil)
+    }
+    public func read() -> Data? {
+        guard let d = try? Data(contentsOf: file), var obj = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] else { return nil }
+        obj["license_key"] = readKey() ?? NSNull()
+        return try? JSONSerialization.data(withJSONObject: obj)
+    }
+    public func write(_ data: Data) {
+        guard var obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return }
+        writeKey(obj["license_key"] as? String)
+        obj["license_key"] = NSNull()
+        guard let out = try? JSONSerialization.data(withJSONObject: obj) else { return }
+        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try? out.write(to: file, options: [.atomic])
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+    }
+    public func remove() { writeKey(nil); try? FileManager.default.removeItem(at: file) }
+}
+
+public final class Purple: @unchecked Sendable {
+    public static let sdkVersion = "1.0.0"
+    public let productId: String
+    public let publicKeys: [String]
+    public let appVersion: String
+    public let appReleasedAt: String?
+    public let apiBase: URL
+    public let deviceName: String
+    private let store: PurpleStore
+    private let session: URLSession
+    private let now: () -> Date
+    private let machineId: String?
+    private let lock = NSRecursiveLock()  // recursive: status() and judge() read deviceId, which locks too
+    /// Runs `body` holding the lock. A plain function, so async methods can use it (NSLock can't be taken directly there).
+    private func locked<T>(_ body: () throws -> T) rethrows -> T {
+        lock.lock(); defer { lock.unlock() }
+        return try body()
+    }
+    private var cachedDevice: String?
+    private var heartbeatTask: Task<Void, Never>?
+    private var lastValid: Bool?
+
+    /// Floating keys: check in automatically while the app runs. Default true. Turn it off to call check() yourself.
+    public var heartbeat = true
+    /// Floating keys: called after an automatic check-in whose answer changed (the seat was lost or taken back), on a
+    /// background task. Show the license window when `valid` turns false, for example with reason `.noSeats`.
+    public var onStateChange: (@Sendable (LicenseState) -> Void)?
+
+    /// - Parameters:
+    ///   - publicKeys: Settings, Developers, Signing keys (base64). More than one while rotating.
+    ///   - apiBase: your own domain if you connected one in Settings, Domain.
+    public init(productId: String, publicKeys: [String], appVersion: String, appReleasedAt: String? = nil,
+                apiBase: URL = URL(string: "https://api.usepurple.dev")!, deviceName: String? = nil,
+                store: PurpleStore? = nil, timeout: TimeInterval = 10, session: URLSession? = nil,
+                now: @escaping () -> Date = Date.init, machineId: String? = nil) throws {
+        guard !productId.isEmpty else { throw PurpleError.misconfigured("purple: productId is required.") }
+        guard !publicKeys.isEmpty else { throw PurpleError.misconfigured("purple: add your public signing key (Settings, Developers) to publicKeys.") }
+        guard !appVersion.isEmpty else { throw PurpleError.misconfigured("purple: appVersion is required.") }
+        self.productId = productId
+        self.publicKeys = publicKeys
+        self.appVersion = appVersion
+        self.appReleasedAt = appReleasedAt
+        self.apiBase = apiBase
+        self.deviceName = deviceName ?? Host.current().localizedName ?? "Mac"
+        self.store = store ?? DefaultStore(productId: productId)
+        if let session { self.session = session } else {
+            let c = URLSessionConfiguration.ephemeral
+            c.timeoutIntervalForRequest = timeout
+            c.httpAdditionalHeaders = ["User-Agent": "purple-swift/\(Purple.sdkVersion)"]
+            self.session = URLSession(configuration: c)
+        }
+        self.now = now
+        self.machineId = machineId
+    }
+
+    // MARK: Signatures and the device
+
+    static func b64(_ s: String) -> Data? {
+        var t = s.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        while t.count % 4 != 0 { t += "=" }
+        return Data(base64Encoded: t)
+    }
+
+    /// True if `signature` (base64url) is a valid Ed25519 signature of `payload` by one of `publicKeys` (base64).
+    public static func verifySignature(payload: String, signature: String, publicKeys: [String]) -> Bool {
+        guard let sig = b64(signature), sig.count == 64 else { return false }
+        let msg = Data(payload.utf8)
+        for k in publicKeys {
+            if let raw = b64(k), raw.count == 32, let key = try? Curve25519.Signing.PublicKey(rawRepresentation: raw), key.isValidSignature(sig, for: msg) { return true }
+        }
+        return false
+    }
+
+    /// The same in every purple SDK: hex SHA-256 of "purple-device-v1:{productId}:{machine id}".
+    public static func deviceId(productId: String, machineId: String) -> String {
+        let s = "purple-device-v1:\(productId):\(machineId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())"
+        return SHA256.hash(data: Data(s.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// The Mac's IOPlatformUUID.
+    public static func rawMachineId() -> String {
+        let svc = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPlatformExpertDevice"))
+        defer { if svc != 0 { IOObjectRelease(svc) } }
+        if svc != 0, let v = IORegistryEntryCreateCFProperty(svc, "IOPlatformUUID" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? String { return v }
+        return "host:\(Host.current().localizedName ?? "mac")"
+    }
+
+    /// This Mac's fingerprint.
+    public var deviceId: String {
+        lock.lock(); defer { lock.unlock() }
+        if let d = cachedDevice { return d }
+        let d = Purple.deviceId(productId: productId, machineId: machineId ?? Purple.rawMachineId())
+        cachedDevice = d
+        return d
+    }
+
+    static let iso: ISO8601DateFormatter = { let f = ISO8601DateFormatter(); f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]; return f }()
+    static let isoPlain = ISO8601DateFormatter()
+    static func date(_ s: String?) -> Date? { guard let s else { return nil }; return iso.date(from: s) ?? isoPlain.date(from: s) }
+
+    // MARK: Saved state
+
+    private struct Saved {
+        var licenseKey: String?, instanceId: String?, payload: String?, signature: String?
+        var latestSeen: Date?
+        var beta = false
+        var betaAllowed: Bool?
+        var trial = false
+        /// The key is floating: with no seat held (after release(), or when all were taken), check() takes one.
+        var floating = false
+    }
+
+    private func load() -> Saved {
+        var s = Saved()
+        guard let d = store.read(), let o = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any], (o["v"] as? NSNumber)?.intValue == 1 else { return s }
+        s.licenseKey = o["license_key"] as? String; s.instanceId = o["instance_id"] as? String
+        s.payload = o["payload"] as? String; s.signature = o["signature"] as? String
+        s.latestSeen = Purple.date(o["latest_seen"] as? String)
+        s.beta = o["beta"] as? Bool ?? false; s.betaAllowed = o["beta_allowed"] as? Bool; s.trial = o["trial"] as? Bool ?? false
+        s.floating = o["floating"] as? Bool ?? false
+        return s
+    }
+
+    private func save(_ s: Saved) {
+        func v(_ x: Any?) -> Any { x ?? NSNull() }
+        let o: [String: Any] = ["v": 1, "license_key": v(s.licenseKey), "instance_id": v(s.instanceId), "payload": v(s.payload), "signature": v(s.signature),
+                                "latest_seen": v(s.latestSeen.map { Purple.iso.string(from: $0) }), "beta": s.beta, "beta_allowed": v(s.betaAllowed), "trial": s.trial, "floating": s.floating]
+        if let d = try? JSONSerialization.data(withJSONObject: o) { store.write(d) }
+    }
+
+    // MARK: Licensing
+
+    private static func decode(_ payload: String) -> SignedLicense? {
+        guard let d = b64(payload), let o = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] else { return nil }
+        return SignedLicense(raw: o)
+    }
+
+    private func no(_ s: Saved, _ why: LicenseReason, offline: Bool, message: String? = nil, license: SignedLicense? = nil, registration: URL? = nil) -> LicenseState {
+        LicenseState(valid: false, reason: why, message: message, offline: offline, license: license, licenseKey: s.licenseKey, registrationURL: registration)
+    }
+
+    private func judge(_ s: inout Saved, payload: String, signature: String, offline: Bool, message: String?) -> LicenseState {
+        guard Purple.verifySignature(payload: payload, signature: signature, publicKeys: publicKeys), let lic = Purple.decode(payload) else {
+            return no(s, .badSignature, offline: offline, message: message)
+        }
+        func out(_ why: LicenseReason?) -> LicenseState {
+            LicenseState(valid: why == nil, reason: why, message: message, offline: offline, license: lic, licenseKey: s.licenseKey, registrationURL: nil)
+        }
+        if lic.productId != productId { return out(.wrongProduct) }
+        // A "no" from purple (suspended, expired) comes without an instance, so it's decided first.
+        if lic.status == "disabled" { return out(.disabled) }
+        if !lic.isValid { return out(LicenseReason.from(code: lic.errorCode, fallback: lic.status == "expired" ? .expired : .server)) }
+        guard let inst = lic.instanceId, inst == s.instanceId else { return out(.notActivated) }
+        if let dev = lic.device, dev != deviceId { return out(.wrongDevice) }
+        let t = now()
+        var latest = s.latestSeen ?? .distantPast
+        if let c = lic.checkedAt, c > latest { latest = c }
+        if offline && t < latest.addingTimeInterval(-86_400) { return out(.clockChanged) }
+        if t > latest { s.latestSeen = t; save(s) }
+        if offline, lic.validUntil.map({ t > $0 }) ?? true { return out(lic.launchLimit != nil ? .notActivated : .offlineTooLong) }
+        return out(nil)
+    }
+
+    /// Decide from the saved reply only, without the network.
+    public func status() -> LicenseState {
+        lock.lock(); defer { lock.unlock() }
+        var s = load()
+        guard s.licenseKey != nil || (s.trial && s.payload != nil) else { return no(s, .noLicense, offline: true) }
+        guard let p = s.payload, let sig = s.signature, s.instanceId != nil else { return no(s, .notActivated, offline: true) }
+        return judge(&s, payload: p, signature: sig, offline: true, message: nil)
+    }
+
+    /// Offline activation, step 1: this Mac's activation request, as file contents to save (for example with an
+    /// NSSavePanel). The person uploads it on their customer page from any computer that's online, and gets a license file back.
+    public func offlineRequest() -> Data {
+        let o: [String: Any] = ["format": "purple-activation-request", "v": 1, "product_id": productId, "fingerprint": deviceId,
+                                "instance_name": deviceName, "app_version": appVersion, "created_at": ISO8601DateFormatter().string(from: now())]
+        return (try? JSONSerialization.data(withJSONObject: o, options: [.prettyPrinted, .sortedKeys])) ?? Data()
+    }
+
+    /// Offline activation, step 2: the contents of the license file from the customer page. It's checked (signature,
+    /// product, this Mac) and, if it's good, saved like an online activation.
+    public func importLicenseFile(_ data: Data) -> LicenseState {
+        lock.lock(); defer { lock.unlock() }
+        let bad = LicenseState(valid: false, reason: .badSignature, message: "That isn't a purple license file.", offline: true, license: nil, licenseKey: nil, registrationURL: nil)
+        guard let f = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any], f["format"] as? String == "purple-license",
+              (f["v"] as? NSNumber)?.intValue == 1, let key = f["license_key"] as? String, let inst = f["instance_id"] as? String,
+              let payload = f["payload"] as? String, let sig = f["signature"] as? String else { return bad }
+        let prev = load()
+        var s = Saved(licenseKey: key, instanceId: inst, payload: payload, signature: sig, latestSeen: prev.latestSeen, beta: prev.beta, betaAllowed: prev.betaAllowed)
+        let r = judge(&s, payload: payload, signature: sig, offline: true, message: nil)
+        save(r.valid ? s : prev)
+        return r
+    }
+
+    /// Start the free trial on this Mac, or pick up the one it already has: a reinstall gets the same trial and end date.
+    /// Check `license?.isTrial` and `license?.expiresAt`. check() refreshes a saved trial; activate(_:) with a key replaces it.
+    public func startTrial() async -> LicenseState {
+        let s = load()
+        if s.licenseKey != nil { return await check() }
+        var req = URLRequest(url: apiBase.appendingPathComponent("v1/trials/start"))
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: ["product_id": productId, "fingerprint": deviceId, "instance_name": deviceName, "app_version": appVersion])
+        var status = 0
+        var j: [String: Any] = [:]
+        if let reply = try? await session.data(for: req), let http = reply.1 as? HTTPURLResponse, let json = (try? JSONSerialization.jsonObject(with: reply.0)) as? [String: Any] {
+            status = http.statusCode; j = json
+        }
+        let block = j["purple"] as? [String: Any]
+        let msg = j["error"] as? String
+        guard let payload = block?["payload"] as? String, let sig = block?["signature"] as? String else {
+            if s.trial && s.payload != nil && (status == 0 || status >= 500) { return self.status() }
+            return LicenseState(valid: false, reason: .server, message: status == 0 ? Purple.unreachable : msg, offline: status == 0, license: nil, licenseKey: nil, registrationURL: nil)
+        }
+        return locked {
+            var t = Saved(licenseKey: nil, instanceId: Purple.decode(payload)?.instanceId, payload: payload, signature: sig, latestSeen: s.latestSeen, beta: s.beta, betaAllowed: s.betaAllowed, trial: true)
+            let r = judge(&t, payload: payload, signature: sig, offline: false, message: msg)
+            if r.license?.isTrial == true { save(t) }
+            return r
+        }
+    }
+
+    private func call(_ kind: String, _ s: Saved) async -> (Int, [String: Any])? {
+        var body: [String: String] = ["license_key": s.licenseKey ?? "", "product_id": productId, "app_version": appVersion]
+        if let r = appReleasedAt { body["app_released_at"] = r }
+        if kind == "activate" { body["instance_name"] = deviceName; body["fingerprint"] = deviceId } else { body["instance_id"] = s.instanceId ?? "" }
+        var req = URLRequest(url: apiBase.appendingPathComponent("v1/licenses/\(kind)"))
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        guard let reply = try? await session.data(for: req), let http = reply.1 as? HTTPURLResponse,
+              let json = (try? JSONSerialization.jsonObject(with: reply.0)) as? [String: Any] else { return nil }
+        return (http.statusCode, json)
+    }
+
+    private static let unreachable = "Couldn't reach the license server. Check your internet connection and try again."
+
+    /// Activate a key on this Mac (when the person enters it).
+    public func activate(_ licenseKey: String) async -> LicenseState {
+        let state = await activateOnce(licenseKey)
+        return afterCheck(state, automatic: false)
+    }
+
+    private func activateOnce(_ licenseKey: String) async -> LicenseState {
+        let prev = load()
+        var s = Saved(licenseKey: licenseKey.trimmingCharacters(in: .whitespacesAndNewlines), latestSeen: prev.latestSeen, beta: prev.beta, betaAllowed: prev.betaAllowed)
+        guard let reply = await call("activate", s) else { return no(s, .server, offline: true, message: Purple.unreachable) }
+        let (status, j) = reply
+        let block = j["purple"] as? [String: Any]
+        let msg = j["error"] as? String
+        guard j["activated"] as? Bool == true, let payload = block?["payload"] as? String, let sig = block?["signature"] as? String else {
+            let lic = (block?["payload"] as? String).flatMap(Purple.decode)
+            let code = j["error_code"] as? String
+            let noSeats = code == "no_seats"
+            let why = LicenseReason.from(code: code, fallback: status == 404 ? .noLicense : lic?.status == "expired" ? .expired : lic?.status == "disabled" ? .disabled : .server)
+            // Floating, all seats taken: keep the key, so the next check tries for a seat again.
+            if noSeats { locked { var k = s; k.floating = true; save(k) } }
+            // Otherwise keep whatever worked before: a wrong key typed later shouldn't sign anyone out.
+            var refused = no(s, why, offline: false, message: msg, license: lic, registration: ((j["registration"] as? [String: Any])?["url"] as? String).flatMap(URL.init(string:)))
+            refused.errorCode = code
+            return refused
+        }
+        return locked {
+            s.instanceId = (j["instance"] as? [String: Any])?["id"] as? String ?? Purple.decode(payload)?.instanceId
+            s.payload = payload; s.signature = sig
+            s.floating = Purple.decode(payload)?.isFloating ?? false
+            save(s)
+            return judge(&s, payload: payload, signature: sig, offline: false, message: msg)
+        }
+    }
+
+    /// Check with purple, or from the saved reply when purple can't be reached (at launch).
+    public func check() async -> LicenseState {
+        let state = await checkOnce()
+        return afterCheck(state, automatic: false)
+    }
+
+    private func checkOnce() async -> LicenseState {
+        var s = load()
+        if s.licenseKey == nil && s.trial { return await startTrial() }
+        if let key = s.licenseKey, s.instanceId == nil, s.floating { return await activateOnce(key) }
+        guard s.licenseKey != nil, s.instanceId != nil else { return status() }
+        guard let reply = await call("validate", s), reply.0 < 500 else { return self.status() }
+        let (status, j) = reply
+        let block = j["purple"] as? [String: Any]
+        let msg = j["error"] as? String
+        // Floating: this copy's seat was freed (by the buyer, or after it stopped checking in). Take one again.
+        let wasFloating = s.floating || (s.payload.flatMap(Purple.decode)?.isFloating ?? false)
+        let code = j["error_code"] as? String
+        let instanceGone = code == "instance_not_found" || (code == nil && msg?.contains("instance") == true)
+        if wasFloating, status == 404, instanceGone, let key = s.licenseKey { return await activateOnce(key) }
+        if code == "no_seats" {
+            var busy = no(s, .noSeats, offline: false, message: msg, license: (block?["payload"] as? String).flatMap(Purple.decode))
+            busy.errorCode = code
+            return busy
+        }
+        guard status == 404 || (block?["payload"] is String && block?["signature"] is String) else { return self.status() }
+        return locked {
+            if status == 404 {
+                // The key or this Mac's activation no longer exists (deleted, or deactivated from the dashboard).
+                s.payload = nil; s.signature = nil
+                if instanceGone { s.instanceId = nil }
+                save(s)
+                var gone = no(s, instanceGone ? .notActivated : .noLicense, offline: false, message: msg)
+                gone.errorCode = code
+                return gone
+            }
+            // A refusal (expired, suspended, wrong version, ...) replaces the saved reply, so the app can't keep running on an older yes offline.
+            let payload = block!["payload"] as! String, sig = block!["signature"] as! String
+            s.payload = payload; s.signature = sig
+            save(s)
+            var state = judge(&s, payload: payload, signature: sig, offline: false, message: msg)
+            state.errorCode = code
+            return state
+        }
+    }
+
+    /// Floating keys: keep checking in while the seat is held, and call onStateChange when the answer changes.
+    private func afterCheck(_ state: LicenseState, automatic: Bool) -> LicenseState {
+        stop()
+        lock.lock()
+        let changed = lastValid != nil && lastValid != state.valid
+        lastValid = state.valid
+        let floating = state.license?.isFloating == true || load().floating
+        lock.unlock()
+        if automatic && changed { onStateChange?(state) }
+        if floating, state.licenseKey != nil, heartbeat, state.valid || state.reason == .noSeats || state.offline {
+            // Check in on purple's schedule. While all seats are taken, or purple can't be reached, try again every minute.
+            let every = state.valid && !state.offline ? max(60, state.license?.heartbeatSeconds ?? 600) : 60
+            let task = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: UInt64(every) * 1_000_000_000)
+                guard !Task.isCancelled, let self else { return }
+                let state = await self.checkOnce()
+                _ = self.afterCheck(state, automatic: true)
+            }
+            lock.lock(); heartbeatTask = task; lock.unlock()
+        }
+        return state
+    }
+
+    /// Stop automatic check-ins without giving the seat back.
+    public func stop() {
+        lock.lock(); let t = heartbeatTask; heartbeatTask = nil; lock.unlock()
+        t?.cancel()
+    }
+
+    /// Floating keys: give this Mac's seat back now, keeping the key, so another computer can use it. Call it when the app
+    /// quits (in `applicationShouldTerminate`, replying later once it's done). The next check() takes a seat again.
+    /// Does nothing for other keys.
+    @discardableResult
+    public func release() async -> (ok: Bool, message: String?) {
+        stop()
+        var s = load()
+        guard s.payload.flatMap(Purple.decode)?.isFloating == true, s.licenseKey != nil, s.instanceId != nil else { return (true, nil) }
+        guard let reply = await call("deactivate", s) else { return (false, "Couldn't reach the license server. The seat comes back on its own in a few minutes.") }
+        let (status, j) = reply
+        let ok = j["deactivated"] as? Bool == true || status == 404
+        if ok { locked { s.instanceId = nil; s.payload = nil; s.signature = nil; s.floating = true; save(s) } }
+        return (ok, ok ? nil : j["error"] as? String)
+    }
+
+    /// Free this Mac's seat and forget the key.
+    @discardableResult
+    public func deactivate() async -> (ok: Bool, message: String?) {
+        stop()
+        let s = load()
+        guard s.licenseKey != nil, s.instanceId != nil else { forget(); return (true, nil) }
+        guard let reply = await call("deactivate", s) else { return (false, Purple.unreachable) }
+        let (status, j) = reply
+        let ok = j["deactivated"] as? Bool == true || status == 404
+        if ok { forget() }
+        return (ok, ok ? nil : j["error"] as? String)
+    }
+
+    /// Forget the key on this Mac without telling purple.
+    public func forget() {
+        lock.lock(); defer { lock.unlock() }
+        let s = load()
+        save(Saved(beta: s.beta, betaAllowed: s.betaAllowed))
+    }
+
+    // MARK: Updates
+
+    /// The app's Beta toggle. Saved on this Mac.
+    public var beta: Bool {
+        get { load().beta }
+        set { lock.lock(); defer { lock.unlock() }; var s = load(); s.beta = newValue; save(s) }
+    }
+    /// From the last update check: whether to show the Beta toggle. nil before the first check.
+    public var betaAllowed: Bool? { load().betaAllowed }
+
+    /// The Sparkle feed for this app, with the key when there is one (for products that only update licensed copies).
+    public var sparkleFeedURL: URL {
+        var c = URLComponents(url: apiBase.appendingPathComponent("v1/updates/\(productId)/appcast.xml"), resolvingAgainstBaseURL: false)!
+        if let k = load().licenseKey { c.queryItems = [URLQueryItem(name: "license_key", value: k)] }
+        return c.url!
+    }
+    /// For Sparkle's allowedChannels(for:): the beta channel when the Beta toggle is on.
+    public var sparkleAllowedChannels: Set<String> { beta ? ["beta"] : [] }
+
+    public func checkForUpdates(beta: Bool? = nil, platform: String = "mac", arch: String? = nil) async -> UpdateCheck {
+        let s = load()
+        #if arch(arm64)
+        let thisArch = "arm64"
+        #else
+        let thisArch = "x64"
+        #endif
+        let v = ProcessInfo.processInfo.operatingSystemVersion
+        var c = URLComponents(url: apiBase.appendingPathComponent("v1/updates"), resolvingAgainstBaseURL: false)!
+        var q = [URLQueryItem(name: "product_id", value: productId), URLQueryItem(name: "version", value: appVersion),
+                 URLQueryItem(name: "platform", value: platform), URLQueryItem(name: "arch", value: arch ?? thisArch),
+                 URLQueryItem(name: "channel", value: (beta ?? s.beta) ? "beta" : "stable"),
+                 URLQueryItem(name: "os_version", value: "\(v.majorVersion).\(v.minorVersion).\(v.patchVersion)")]
+        if let k = s.licenseKey { q.append(URLQueryItem(name: "license_key", value: k)) }
+        if let i = s.instanceId { q.append(URLQueryItem(name: "instance_id", value: i)) }
+        c.queryItems = q
+        func none(_ e: String) -> UpdateCheck { UpdateCheck(available: false, update: nil, channel: "stable", betaAllowed: s.betaAllowed ?? false, blockedVersion: nil, blockedMessage: nil, error: e) }
+        var req = URLRequest(url: c.url!)
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        guard let reply = try? await session.data(for: req), let http = reply.1 as? HTTPURLResponse else { return none("Couldn't reach the update server.") }
+        let data = reply.0
+        guard let j = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return none("The update server answered with HTTP \(http.statusCode).") }
+        guard http.statusCode == 200 else { return none(j["error"] as? String ?? "HTTP \(http.statusCode)") }
+        let allowed = j["beta_allowed"] as? Bool ?? false
+        if s.betaAllowed != allowed { locked { var t = load(); t.betaAllowed = allowed; save(t) } }
+        var update: Update?
+        if let l = j["latest"] as? [String: Any] {
+            var file: UpdateFile?
+            if let f = l["file"] as? [String: Any], let u = (f["url"] as? String).flatMap(URL.init(string:)) {
+                file = UpdateFile(url: u, filename: f["filename"] as? String ?? "", size: (f["size"] as? NSNumber)?.int64Value ?? 0,
+                                  sha256: f["sha256"] as? String ?? "", edSignature: f["ed_signature"] as? String)
+            }
+            update = Update(version: l["version"] as? String ?? "", build: l["build"] as? String, channel: l["channel"] as? String ?? "stable",
+                            notes: l["notes"] as? String ?? "", notesHTML: l["notes_html"] as? String ?? "", install: l["install"] as? String ?? "in_app",
+                            pageURL: (l["page_url"] as? String).flatMap(URL.init(string:)), critical: l["critical"] as? Bool ?? false, file: file)
+        }
+        let b = j["blocked"] as? [String: Any]
+        return UpdateCheck(available: j["update_available"] as? Bool ?? false, update: update, channel: j["channel"] as? String ?? "stable",
+                           betaAllowed: allowed, blockedVersion: b?["version"] as? String, blockedMessage: b?["message"] as? String, error: nil)
+    }
+
+    /// Downloads the update's file and checks its SHA-256. Throws (and removes the file) if it doesn't match.
+    public func downloadUpdate(_ update: Update, to destination: URL) async throws -> URL {
+        guard let f = update.file else { throw PurpleError.download("This update has no file to download; open its pageURL instead.") }
+        let (tmp, res) = try await session.download(from: f.url)
+        guard let http = res as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { throw PurpleError.download("The download failed.") }
+        let data = try Data(contentsOf: tmp, options: .mappedIfSafe)
+        let got = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        guard got == f.sha256.lowercased() else {
+            try? FileManager.default.removeItem(at: tmp)
+            throw PurpleError.download("The downloaded file doesn't match its checksum, so it was deleted. Try again.")
+        }
+        try? FileManager.default.removeItem(at: destination)
+        try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.moveItem(at: tmp, to: destination)
+        return destination
+    }
+}
+
+public enum PurpleError: Error, LocalizedError {
+    case misconfigured(String)
+    case download(String)
+    public var errorDescription: String? { switch self { case .misconfigured(let m), .download(let m): return m } }
+}

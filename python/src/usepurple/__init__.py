@@ -1,0 +1,741 @@
+"""purple licensing for Python apps and tools: activation, offline checks with signed replies, free trials, floating
+seats, offline activation, update checks and a Beta toggle. It behaves exactly like every other purple SDK.
+
+    from usepurple import Purple
+
+    purple = Purple(product_id="prod_...", public_keys=["YOUR_PUBLIC_KEY"], app_version="2.4.0")
+    state = purple.check()                  # at launch: online if possible, the saved reply if not
+    if not state.valid:
+        show_license_window(state.reason, state.message)
+
+Nothing raises for an ordinary "no" (a wrong key, no network, an expired license): it's all in the returned
+LicenseState. Calls block, so run them off your UI thread. Python 3.9 and later; no required dependencies (the
+`cryptography` package is used for signatures when it's installed, and a built-in checker when it isn't).
+"""
+from __future__ import annotations
+
+import base64
+import datetime as _dt
+import hashlib
+import json
+import os
+import platform as _platform
+import re
+import socket
+import subprocess
+import sys
+import threading
+import urllib.error
+import urllib.parse
+import urllib.request
+from dataclasses import dataclass, field
+from enum import Enum
+from pathlib import Path
+from typing import Any, Callable, Dict, Iterable, List, Optional, Protocol
+
+from . import _ed25519
+
+__version__ = "1.0.0"
+__all__ = [
+    "Purple", "LicenseState", "License", "Reason", "Outcome", "Update", "UpdateFile", "UpdateCheck",
+    "Store", "FileStore", "MemoryStore", "verify_signature", "decode_payload", "device_id_for", "raw_machine_id",
+]
+
+DEFAULT_API = "https://api.usepurple.dev"
+_DAY_MS = 86_400_000
+_UNREACHABLE = "Couldn't reach the license server. Check your internet connection and try again."
+
+
+class Reason(str, Enum):
+    """Why a license isn't valid. The same names as every purple SDK; it's a str, so it compares to "no_license"."""
+
+    NO_LICENSE = "no_license"
+    NOT_ACTIVATED = "not_activated"
+    EXPIRED = "expired"
+    DISABLED = "disabled"
+    WRONG_PRODUCT = "wrong_product"
+    WRONG_DEVICE = "wrong_device"
+    OFFLINE_TOO_LONG = "offline_too_long"
+    CLOCK_CHANGED = "clock_changed"
+    BAD_SIGNATURE = "bad_signature"
+    NO_SEATS = "no_seats"
+    WRONG_VERSION = "wrong_version"
+    NO_LAUNCHES = "no_launches"
+    ACTIVATION_LIMIT = "activation_limit"
+    SERVER = "server"
+
+    def __str__(self) -> str:
+        return self.value
+
+
+_FROM_CODE = {
+    "key_not_found": Reason.NO_LICENSE, "instance_not_found": Reason.NOT_ACTIVATED, "disabled": Reason.DISABLED,
+    "expired": Reason.EXPIRED, "wrong_version": Reason.WRONG_VERSION, "no_launches": Reason.NO_LAUNCHES,
+    "activation_limit": Reason.ACTIVATION_LIMIT, "no_seats": Reason.NO_SEATS,
+}
+
+
+def _reason_for(code: Any, fallback: Reason) -> Reason:
+    return _FROM_CODE.get(code, fallback) if isinstance(code, str) else fallback
+
+
+@dataclass
+class License:
+    """What purple signed about the license. Every field, including ones this version doesn't know, is in `raw`."""
+
+    raw: Dict[str, Any]
+
+    def __getattr__(self, name: str) -> Any:
+        if name == "raw":
+            raise AttributeError(name)
+        return self.raw.get(name)
+
+    @property
+    def product_id(self) -> str: return str(self.raw.get("product_id") or "")
+    @property
+    def status(self) -> str: return str(self.raw.get("status") or "")
+    @property
+    def valid(self) -> bool: return self.raw.get("valid") is True
+    @property
+    def trial(self) -> bool: return self.raw.get("trial") is True
+    @property
+    def floating(self) -> bool: return self.raw.get("floating") is True
+
+
+@dataclass
+class LicenseState:
+    valid: bool
+    """Use the paid features."""
+    reason: Optional[Reason] = None
+    """Why not, when valid is False."""
+    message: Optional[str] = None
+    """purple's own words, to show the person."""
+    offline: bool = False
+    """This answer came from the saved reply, not from purple just now."""
+    license: Optional[License] = None
+    valid_until: Optional[_dt.datetime] = None
+    """When the saved reply stops working without going online."""
+    license_key: Optional[str] = None
+    registration_url: Optional[str] = None
+    """Where to send the person if their key has to be registered first."""
+    error_code: Optional[str] = None
+    """purple's stable code when it refused this request just now (key_not_found, instance_not_found, expired,
+    wrong_version, no_seats, ...). The message may be reworded; codes don't change."""
+
+
+@dataclass
+class Outcome:
+    ok: bool
+    message: Optional[str] = None
+
+
+@dataclass
+class UpdateFile:
+    url: str
+    filename: str
+    size: int
+    sha256: str
+    ed_signature: Optional[str] = None
+    platform: Optional[str] = None
+    arch: Optional[str] = None
+    min_os: Optional[str] = None
+
+
+@dataclass
+class Update:
+    version: str
+    build: Optional[str]
+    channel: str
+    released_at: str
+    notes: str
+    notes_html: str
+    install: str
+    """"in_app": download and install it. "manual": open page_url or the file for the person."""
+    page_url: Optional[str]
+    critical: bool
+    """The person must update before using the app again."""
+    file: Optional[UpdateFile]
+
+
+@dataclass
+class UpdateCheck:
+    available: bool
+    update: Optional[Update]
+    channel: str
+    beta_allowed: bool
+    """Show the Beta toggle only when this is True."""
+    blocked: Optional[Dict[str, str]] = None
+    """A newer version the key doesn't cover: version, reason and a message to show (for example, to renew)."""
+    error: Optional[str] = None
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# Saving
+
+class Store(Protocol):
+    def read(self) -> Optional[str]: ...
+    def write(self, text: str) -> None: ...
+    def remove(self) -> None: ...
+
+
+class FileStore:
+    """One JSON file, readable only by this user."""
+
+    def __init__(self, path: "str | os.PathLike[str]") -> None:
+        self.path = Path(path)
+
+    def read(self) -> Optional[str]:
+        try:
+            return self.path.read_text("utf-8")
+        except OSError:
+            return None
+
+    def write(self, text: str) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_name(self.path.name + ".tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(tmp, self.path)
+
+    def remove(self) -> None:
+        try:
+            self.path.unlink()
+        except OSError:
+            pass
+
+
+class MemoryStore:
+    """Keeps everything in memory (tests, or apps that save state themselves)."""
+
+    def __init__(self) -> None:
+        self.text: Optional[str] = None
+
+    def read(self) -> Optional[str]: return self.text
+    def write(self, text: str) -> None: self.text = text
+    def remove(self) -> None: self.text = None
+
+
+def _empty() -> Dict[str, Any]:
+    return {"v": 1, "license_key": None, "instance_id": None, "payload": None, "signature": None, "latest_seen": None, "beta": False, "beta_allowed": None}
+
+
+def _default_store(product_id: str) -> FileStore:
+    home = Path.home()
+    if sys.platform == "darwin":
+        base = home / "Library" / "Application Support"
+    elif sys.platform == "win32":
+        base = Path(os.environ.get("APPDATA") or home / "AppData" / "Roaming")
+    else:
+        base = Path(os.environ.get("XDG_CONFIG_HOME") or home / ".config")
+    return FileStore(base / "purple" / (re.sub(r"[^\w.-]", "_", product_id) + ".json"))
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# Signatures, time and the device
+
+def _b64url(s: str) -> bytes:
+    s = s.strip().replace("-", "+").replace("_", "/")
+    return base64.b64decode(s + "=" * (-len(s) % 4))
+
+
+def _ed_verify(key: bytes, message: bytes, sig: bytes) -> bool:
+    try:
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey  # type: ignore
+        try:
+            Ed25519PublicKey.from_public_bytes(key).verify(sig, message)
+            return True
+        except Exception:
+            return False
+    except ImportError:
+        return _ed25519.verify(key, message, sig)
+
+
+def verify_signature(payload: str, signature: str, public_keys: Iterable[str]) -> bool:
+    """True if `signature` (base64url) is a valid Ed25519 signature of `payload` by one of `public_keys` (base64, raw
+    32 bytes)."""
+    try:
+        sig = _b64url(signature)
+    except Exception:
+        return False
+    if len(sig) != 64:
+        return False
+    for k in public_keys:
+        try:
+            raw = _b64url(k)
+        except Exception:
+            continue
+        if len(raw) == 32 and _ed_verify(raw, payload.encode("utf-8"), sig):
+            return True
+    return False
+
+
+def decode_payload(payload: str) -> Optional[License]:
+    """The signed license inside a payload (base64url JSON)."""
+    try:
+        raw = json.loads(_b64url(payload).decode("utf-8"))
+        return License(raw) if isinstance(raw, dict) else None
+    except Exception:
+        return None
+
+
+def device_id_for(product_id: str, machine_id: str) -> str:
+    """The same on every purple SDK: hex SHA-256 of "purple-device-v1:{product_id}:{machine id}"."""
+    return hashlib.sha256(f"purple-device-v1:{product_id}:{machine_id.strip().lower()}".encode("utf-8")).hexdigest()
+
+
+def raw_machine_id() -> str:
+    """The machine's own id: the Mac's IOPlatformUUID, Windows' MachineGuid, or Linux's /etc/machine-id."""
+    try:
+        if sys.platform == "darwin":
+            out = subprocess.run(["/usr/sbin/ioreg", "-rd1", "-c", "IOPlatformExpertDevice"], capture_output=True, text=True, timeout=5).stdout
+            m = re.search(r'"IOPlatformUUID"\s*=\s*"([^"]+)"', out)
+            if m:
+                return m.group(1)
+        elif sys.platform == "win32":
+            import winreg  # type: ignore
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Cryptography", 0, winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as k:
+                return str(winreg.QueryValueEx(k, "MachineGuid")[0])
+        else:
+            for p in ("/etc/machine-id", "/var/lib/dbus/machine-id"):
+                try:
+                    v = Path(p).read_text().strip()
+                    if v:
+                        return v
+                except OSError:
+                    pass
+    except Exception:
+        pass
+    return f"host:{socket.gethostname()}"
+
+
+def _parse_time(s: Optional[str]) -> Optional[int]:
+    """Milliseconds since 1970 for an ISO 8601 time."""
+    if not s:
+        return None
+    try:
+        t = _dt.datetime.fromisoformat(s.replace("Z", "+00:00"))
+    except ValueError:
+        m = re.match(r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|[+-]\d{2}:\d{2})?$", s)
+        if not m:
+            return None
+        t = _dt.datetime.fromisoformat(m.group(1) + "." + (m.group(2) or "0")[:6].ljust(6, "0") + ((m.group(3) or "Z").replace("Z", "+00:00")))
+    if t.tzinfo is None:
+        t = t.replace(tzinfo=_dt.timezone.utc)
+    return int(round(t.timestamp() * 1000))
+
+
+def _format_time(ms: int) -> str:
+    t = _dt.datetime.fromtimestamp(ms / 1000, tz=_dt.timezone.utc)
+    return t.strftime("%Y-%m-%dT%H:%M:%S.") + f"{ms % 1000:03d}Z"
+
+
+# --------------------------------------------------------------------------------------------------------------------
+
+class Purple:
+    def __init__(
+        self,
+        product_id: str,
+        public_keys: List[str],
+        app_version: str,
+        *,
+        app_released_at: Optional[str] = None,
+        api_base: str = DEFAULT_API,
+        device_name: Optional[str] = None,
+        store: Optional[Store] = None,
+        store_path: "Optional[str | os.PathLike[str]]" = None,
+        timeout: float = 10.0,
+        machine_id: Optional[str] = None,
+        now: Optional[Callable[[], _dt.datetime]] = None,
+    ) -> None:
+        """
+        product_id: from the product's page in the dashboard.
+        public_keys: Settings, Developers, Signing keys. Built into the app, so a reply can't be forged.
+        app_version: this build's version, like "2.4.1".
+        app_released_at: this build's release date (ISO), for keys that keep the versions released before they expired.
+        api_base: your purple address, or your own domain connected in Settings, Domain.
+        device_name: shown in the dashboard and on the customer page. Default the computer's name.
+        store / store_path: where to save the key and the last reply. Default a file in the user's app-data folder.
+        timeout: seconds to wait for purple before using the saved reply.
+        machine_id, now: for tests.
+        """
+        if not product_id:
+            raise ValueError("purple: product_id is required.")
+        if not public_keys or not any(k.strip() for k in public_keys):
+            raise ValueError("purple: add your public signing key (Settings, Developers) to public_keys.")
+        if not app_version:
+            raise ValueError("purple: app_version is required.")
+        self.product_id = product_id
+        self.public_keys = list(public_keys)
+        self.app_version = app_version
+        self.app_released_at = app_released_at
+        self.api_base = api_base.rstrip("/")
+        self.device_name = device_name or socket.gethostname() or "Computer"
+        self.store: Store = store if store is not None else (FileStore(store_path) if store_path else _default_store(product_id))
+        self.timeout = timeout
+        self._machine_id = machine_id
+        self._now = now
+        self._device: Optional[str] = None
+        self._lock = threading.RLock()
+
+    # ---- basics
+
+    def device_id(self) -> str:
+        """This computer's fingerprint: 64 hex characters, the same in every purple SDK."""
+        if self._device is None:
+            self._device = device_id_for(self.product_id, self._machine_id if self._machine_id is not None else raw_machine_id())
+        return self._device
+
+    def _now_ms(self) -> int:
+        t = self._now() if self._now else _dt.datetime.now(_dt.timezone.utc)
+        if t.tzinfo is None:
+            t = t.replace(tzinfo=_dt.timezone.utc)
+        return int(round(t.timestamp() * 1000))
+
+    def _load(self) -> Dict[str, Any]:
+        text = self.store.read()
+        if not text:
+            return _empty()
+        try:
+            s = json.loads(text)
+            return {**_empty(), **s} if isinstance(s, dict) and s.get("v") == 1 else _empty()
+        except ValueError:
+            return _empty()
+
+    def _save(self, s: Dict[str, Any]) -> None:
+        self.store.write(json.dumps(s))
+
+    def _request(self, method: str, url: str, body: Optional[Dict[str, Any]] = None):
+        """(status, json) or None when purple can't be reached or doesn't answer with JSON."""
+        data = json.dumps(body).encode("utf-8") if body is not None else None
+        headers = {"Accept": "application/json", "User-Agent": f"purple-python/{__version__}"}
+        if data is not None:
+            headers["Content-Type"] = "application/json"
+        req = urllib.request.Request(url, data=data, method=method, headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as r:
+                status, raw = r.status, r.read()
+        except urllib.error.HTTPError as e:
+            status, raw = e.code, e.read()
+        except Exception:
+            return None
+        try:
+            j = json.loads(raw.decode("utf-8"))
+        except ValueError:
+            return None
+        return (status, j) if isinstance(j, dict) else None
+
+    def _call(self, kind: str, s: Dict[str, Any]):
+        body: Dict[str, Any] = {"license_key": s.get("license_key") or "", "product_id": self.product_id, "app_version": self.app_version}
+        if self.app_released_at:
+            body["app_released_at"] = self.app_released_at
+        if kind == "activate":
+            body["instance_name"] = self.device_name
+            body["fingerprint"] = self.device_id()
+        else:
+            body["instance_id"] = s.get("instance_id") or ""
+        return self._request("POST", f"{self.api_base}/v1/licenses/{kind}", body)
+
+    def _judge(self, s: Dict[str, Any], payload: str, signature: str, offline: bool, message: Optional[str] = None) -> LicenseState:
+        base: Dict[str, Any] = dict(offline=offline, license_key=s.get("license_key"), message=message)
+        if not verify_signature(payload, signature, self.public_keys):
+            return LicenseState(valid=False, reason=Reason.BAD_SIGNATURE, **base)
+        lic = decode_payload(payload)
+        if lic is None:
+            return LicenseState(valid=False, reason=Reason.BAD_SIGNATURE, **base)
+        vu = _parse_time(lic.raw.get("valid_until"))
+        valid_until = _dt.datetime.fromtimestamp(vu / 1000, tz=_dt.timezone.utc) if vu is not None else None
+
+        def out(reason: Optional[Reason]) -> LicenseState:
+            return LicenseState(valid=reason is None, reason=reason, license=lic, valid_until=valid_until, **base)
+
+        if lic.product_id != self.product_id:
+            return out(Reason.WRONG_PRODUCT)
+        # A "no" from purple (suspended, expired) comes without an instance, so it's decided before the device checks.
+        if lic.status == "disabled":
+            return out(Reason.DISABLED)
+        if not lic.valid:
+            return out(_reason_for(lic.raw.get("error_code"), Reason.EXPIRED if lic.status == "expired" else Reason.SERVER))
+        if not lic.raw.get("instance_id") or lic.raw.get("instance_id") != s.get("instance_id"):
+            return out(Reason.NOT_ACTIVATED)
+        if lic.raw.get("device") and lic.raw.get("device") != self.device_id():
+            return out(Reason.WRONG_DEVICE)
+        now = self._now_ms()
+        latest = max(_parse_time(s.get("latest_seen")) or 0, _parse_time(lic.raw.get("checked_at")) or 0)
+        if offline and now < latest - _DAY_MS:
+            return out(Reason.CLOCK_CHANGED)
+        if now > latest:
+            s["latest_seen"] = _format_time(now)
+            self._save(s)
+        if offline and (vu is None or now > vu):
+            return out(Reason.NOT_ACTIVATED if lic.raw.get("launch_limit") is not None else Reason.OFFLINE_TOO_LONG)
+        return out(None)
+
+    # ---- licenses
+
+    def status(self) -> LicenseState:
+        """Decide from the saved reply only, without the network."""
+        with self._lock:
+            s = self._load()
+            if not s.get("license_key") and not (s.get("trial") and s.get("payload")):
+                return LicenseState(valid=False, reason=Reason.NO_LICENSE, offline=True)
+            if not s.get("payload") or not s.get("signature") or not s.get("instance_id"):
+                return LicenseState(valid=False, reason=Reason.NOT_ACTIVATED, offline=True, license_key=s.get("license_key"))
+            return self._judge(s, s["payload"], s["signature"], True)
+
+    def activate(self, license_key: str) -> LicenseState:
+        """Activate a key on this computer. Call it when the person enters their key."""
+        with self._lock:
+            key = license_key.strip()
+            s = self._load()
+            prev = dict(s)
+            s["license_key"] = key
+            r = self._call("activate", s)
+            if r is None:
+                return LicenseState(valid=False, reason=Reason.SERVER, message=_UNREACHABLE, offline=True, license_key=key)
+            status, j = r
+            block = j.get("purple") if isinstance(j.get("purple"), dict) else {}
+            payload, sig = block.get("payload"), block.get("signature")
+            message, code = j.get("error"), j.get("error_code")
+            reg = j.get("registration") if isinstance(j.get("registration"), dict) else {}
+            if j.get("activated") is not True or not payload or not sig:
+                if code == "no_seats":
+                    # Floating, all seats taken: keep the key, so the next check() tries for a seat again.
+                    self._save({**s, "instance_id": None, "payload": None, "signature": None, "floating": True, "trial": False})
+                elif prev.get("license_key") and prev.get("payload"):
+                    # Keep whatever worked before (a wrong key typed later shouldn't sign anyone out).
+                    self._save(prev)
+                lic = decode_payload(payload) if payload else None
+                fallback = Reason.NO_LICENSE if status == 404 else Reason.EXPIRED if lic and lic.status == "expired" else Reason.DISABLED if lic and lic.status == "disabled" else Reason.SERVER
+                return LicenseState(valid=False, reason=_reason_for(code, fallback), message=message, offline=False, license=lic,
+                                    license_key=key, registration_url=reg.get("url"), error_code=code)
+            decoded = decode_payload(payload)
+            inst = j.get("instance") if isinstance(j.get("instance"), dict) else {}
+            s["instance_id"] = inst.get("id") or (decoded.raw.get("instance_id") if decoded else None)
+            s["trial"] = False
+            s["payload"], s["signature"] = payload, sig
+            s["floating"] = bool(decoded and decoded.floating)
+            self._save(s)
+            return self._judge(s, payload, sig, False, message)
+
+    def check(self) -> LicenseState:
+        """Check the license: with purple when it can be reached, from the saved reply when it can't. Call it at
+        launch, and for floating keys every license.heartbeat_seconds while the app runs."""
+        with self._lock:
+            s = self._load()
+            if not s.get("license_key") and s.get("trial"):
+                return self.start_trial()
+            if not s.get("license_key"):
+                return self.status()
+            if not s.get("instance_id"):
+                return self.activate(s["license_key"]) if s.get("floating") else self.status()
+            r = self._call("validate", s)
+            if r is None or r[0] >= 500:
+                return self.status()
+            status, j = r
+            block = j.get("purple") if isinstance(j.get("purple"), dict) else {}
+            payload, sig = block.get("payload"), block.get("signature")
+            message, code = j.get("error"), j.get("error_code")
+            saved = decode_payload(s["payload"]) if s.get("payload") else None
+            was_floating = bool(s.get("floating")) or bool(saved and saved.floating)
+            gone = code == "instance_not_found" or (code is None and bool(message) and "instance" in message)
+            # Floating: this copy's seat was freed (by the buyer, or after it stopped checking in). Take one again.
+            if was_floating and status == 404 and gone:
+                return self.activate(s["license_key"])
+            if status == 404:
+                # The key or this computer's activation no longer exists (deleted, or deactivated from the dashboard).
+                s["payload"] = s["signature"] = None
+                if gone:
+                    s["instance_id"] = None
+                self._save(s)
+                return LicenseState(valid=False, reason=Reason.NOT_ACTIVATED if gone else Reason.NO_LICENSE, message=message,
+                                    offline=False, license_key=s.get("license_key"), error_code=code)
+            if not payload or not sig:
+                return self.status()
+            if code == "no_seats":
+                return LicenseState(valid=False, reason=Reason.NO_SEATS, message=message, offline=False, license=decode_payload(payload),
+                                    license_key=s.get("license_key"), error_code=code)
+            # A refusal (expired, suspended, wrong version, ...) replaces the saved reply, so the app can't keep running
+            # on an older yes offline.
+            s["payload"], s["signature"] = payload, sig
+            self._save(s)
+            st = self._judge(s, payload, sig, False, message)
+            st.error_code = code
+            return st
+
+    def start_trial(self) -> LicenseState:
+        """Start the free trial on this computer, or pick up the one it already has. A trial belongs to the computer:
+        asking again (after a reinstall, say) gives back the same trial and end date. Activating a key replaces it."""
+        with self._lock:
+            s = self._load()
+            if s.get("license_key"):
+                return self.check()
+            r = self._request("POST", f"{self.api_base}/v1/trials/start",
+                              {"product_id": self.product_id, "fingerprint": self.device_id(), "instance_name": self.device_name, "app_version": self.app_version})
+            if r is None:
+                return self.status() if s.get("trial") else LicenseState(valid=False, reason=Reason.SERVER, message=_UNREACHABLE, offline=True)
+            status, j = r
+            block = j.get("purple") if isinstance(j.get("purple"), dict) else {}
+            payload, sig = block.get("payload"), block.get("signature")
+            message = j.get("error")
+            if not payload or not sig:
+                if status >= 500 and s.get("trial"):
+                    return self.status()
+                return LicenseState(valid=False, reason=Reason.SERVER, message=message, offline=False)
+            lic = decode_payload(payload)
+            t = {**s, "trial": True, "license_key": None, "instance_id": lic.raw.get("instance_id") if lic else None, "payload": payload, "signature": sig}
+            st = self._judge(t, payload, sig, False, message)
+            if st.license is not None and st.license.trial:
+                self._save(t)
+            return st
+
+    def offline_request(self) -> str:
+        """Offline activation, step 1: this computer's activation request, as text to save to a file (for example
+        "activation-request.json"). The person uploads it on their customer page from any computer that's online."""
+        return json.dumps({
+            "format": "purple-activation-request", "v": 1, "product_id": self.product_id, "fingerprint": self.device_id(),
+            "instance_name": self.device_name, "app_version": self.app_version, "created_at": _format_time(self._now_ms()),
+        }, indent=2) + "\n"
+
+    def import_license_file(self, text: str) -> LicenseState:
+        """Offline activation, step 2: open the license file from the customer page (its text). It's checked
+        (signature, product, this computer) and, if it's good, saved like an online activation."""
+        with self._lock:
+            bad = LicenseState(valid=False, reason=Reason.BAD_SIGNATURE, message="That isn't a purple license file.", offline=True)
+            try:
+                f = json.loads(text)
+            except ValueError:
+                return bad
+            if not isinstance(f, dict) or f.get("format") != "purple-license" or f.get("v") != 1 or not all(isinstance(f.get(k), str) for k in ("payload", "signature", "license_key", "instance_id")):
+                return bad
+            prev = self._load()
+            s = {**prev, "trial": False, "license_key": f["license_key"], "instance_id": f["instance_id"], "payload": f["payload"], "signature": f["signature"]}
+            st = self._judge(s, f["payload"], f["signature"], True)
+            self._save(s if st.valid else prev)
+            return st
+
+    def release(self) -> Outcome:
+        """Floating keys: give this copy's seat back now, keeping the key, so another computer can use it. Call it when
+        the app quits. The next check() takes a seat again. Does nothing for other keys."""
+        with self._lock:
+            s = self._load()
+            lic = decode_payload(s["payload"]) if s.get("payload") else None
+            if not (lic and lic.floating) or not s.get("license_key") or not s.get("instance_id"):
+                return Outcome(True)
+            r = self._call("deactivate", s)
+            if r is None:
+                return Outcome(False, "Couldn't reach the license server. The seat comes back on its own in a few minutes.")
+            ok = r[1].get("deactivated") is True or r[0] == 404
+            if ok:
+                self._save({**s, "instance_id": None, "payload": None, "signature": None, "floating": True})
+            return Outcome(ok, None if ok else r[1].get("error"))
+
+    def deactivate(self) -> Outcome:
+        """Free this computer's seat and forget the key here."""
+        with self._lock:
+            s = self._load()
+            if not s.get("license_key") or not s.get("instance_id"):
+                self.forget()
+                return Outcome(True)
+            r = self._call("deactivate", s)
+            if r is None:
+                return Outcome(False, _UNREACHABLE)
+            ok = r[1].get("deactivated") is True or r[0] == 404
+            if ok:
+                self.forget()
+            return Outcome(ok, None if ok else r[1].get("error"))
+
+    def forget(self) -> None:
+        """Remove the key and saved reply from this computer without telling purple."""
+        with self._lock:
+            s = self._load()
+            self._save({**_empty(), "beta": s.get("beta", False), "beta_allowed": s.get("beta_allowed")})
+
+    # ---- updates
+
+    @property
+    def beta(self) -> bool:
+        """The app's Beta toggle. Saved on this computer."""
+        return bool(self._load().get("beta"))
+
+    @beta.setter
+    def beta(self, on: bool) -> None:
+        with self._lock:
+            s = self._load()
+            s["beta"] = bool(on)
+            self._save(s)
+
+    @property
+    def beta_allowed(self) -> Optional[bool]:
+        """From the last update check: whether to show the Beta toggle. None until the first check."""
+        return self._load().get("beta_allowed")
+
+    def check_for_updates(self, beta: Optional[bool] = None, platform: Optional[str] = None, arch: Optional[str] = None) -> UpdateCheck:
+        """Is there a newer version this copy may install? beta: None to use the saved toggle. platform ("mac",
+        "windows", "linux") and arch ("arm64", "x64"...): None for this computer's."""
+        s = self._load()
+        plat = platform or {"darwin": "mac", "win32": "windows"}.get(sys.platform, "linux" if sys.platform.startswith("linux") else sys.platform)
+        machine = _platform.machine().lower()
+        ar = arch or {"x86_64": "x64", "amd64": "x64", "aarch64": "arm64", "arm64": "arm64", "i386": "x86", "i686": "x86", "x86": "x86"}.get(machine, machine)
+        q = {"product_id": self.product_id, "version": self.app_version, "platform": plat, "arch": ar,
+             "channel": "beta" if (s.get("beta") if beta is None else beta) else "stable"}
+        osv = _platform.mac_ver()[0] if sys.platform == "darwin" else _platform.release()
+        if re.match(r"^\d+(\.\d+){0,3}$", osv or ""):
+            q["os_version"] = osv
+        if s.get("license_key"):
+            q["license_key"] = s["license_key"]
+        if s.get("instance_id"):
+            q["instance_id"] = s["instance_id"]
+
+        def none(err: str) -> UpdateCheck:
+            return UpdateCheck(available=False, update=None, channel="stable", beta_allowed=bool(s.get("beta_allowed")), error=err)
+
+        r = self._request("GET", f"{self.api_base}/v1/updates?{urllib.parse.urlencode(q)}")
+        if r is None:
+            return none("Couldn't reach the update server.")
+        status, j = r
+        if status >= 300:
+            return none(j.get("error") or f"HTTP {status}")
+        allowed = j.get("beta_allowed") is True
+        if s.get("beta_allowed") != allowed:
+            with self._lock:
+                t = self._load()
+                t["beta_allowed"] = allowed
+                self._save(t)
+        l = j.get("latest") if isinstance(j.get("latest"), dict) else None
+        update = None
+        if l:
+            fl = l.get("file") if isinstance(l.get("file"), dict) else None
+            update = Update(
+                version=str(l.get("version")), build=l.get("build"), channel="beta" if l.get("channel") == "beta" else "stable",
+                released_at=str(l.get("released_at")), notes=str(l.get("notes") or ""), notes_html=str(l.get("notes_html") or ""),
+                install="manual" if l.get("install") == "manual" else "in_app", page_url=l.get("page_url"), critical=l.get("critical") is True,
+                file=UpdateFile(url=str(fl.get("url")), filename=str(fl.get("filename")), size=int(fl.get("size") or 0), sha256=str(fl.get("sha256")),
+                                ed_signature=fl.get("ed_signature"), platform=fl.get("platform"), arch=fl.get("arch"), min_os=fl.get("min_os")) if fl else None,
+            )
+        return UpdateCheck(available=j.get("update_available") is True, update=update, channel="beta" if j.get("channel") == "beta" else "stable",
+                           beta_allowed=allowed, blocked=j.get("blocked") if isinstance(j.get("blocked"), dict) else None)
+
+    def download_update(self, update: Update, path: "str | os.PathLike[str]", on_progress: Optional[Callable[[int, int], None]] = None) -> Path:
+        """Download an update's file to path, checking its SHA-256. Raises if it doesn't match (the file is deleted)."""
+        if update.file is None:
+            raise ValueError("purple: this update has no file to download; open its page_url instead.")
+        dest = Path(path)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        h = hashlib.sha256()
+        got = 0
+        req = urllib.request.Request(update.file.url, headers={"User-Agent": f"purple-python/{__version__}"})
+        with urllib.request.urlopen(req, timeout=max(self.timeout, 60)) as r, open(dest, "wb") as out:
+            while True:
+                chunk = r.read(64 * 1024)
+                if not chunk:
+                    break
+                h.update(chunk)
+                out.write(chunk)
+                got += len(chunk)
+                if on_progress:
+                    on_progress(got, update.file.size)
+        if h.hexdigest() != update.file.sha256.lower():
+            dest.unlink(missing_ok=True)
+            raise ValueError("purple: the downloaded file doesn't match its checksum, so it was deleted. Try again.")
+        return dest

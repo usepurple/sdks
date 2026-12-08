@@ -1,0 +1,83 @@
+# purple SDKs
+
+The official SDKs for [purple](https://usepurple.dev): license keys that activate on your customers' computers and
+keep working offline with signed replies, plus free trials, floating seats and app updates. MIT licensed.
+
+| SDK | For | Install |
+| --- | --- | --- |
+| [Swift](swift/) | Mac apps, with Sparkle helpers. Swift 5.9+, macOS 12+ | Swift Package Manager: `https://github.com/usepurple/sdks` |
+| [.NET](dotnet/) | Windows and cross-platform apps. .NET Standard 2.0 and .NET 8 | `dotnet add package UsePurple.Sdk` |
+| [Node](node/) | Electron and Node apps. Node 18+ | `npm install @usepurple/sdk` |
+| [C](c/) | Native apps and plugins, and anything with a C FFI. C99 and libcurl | Source in `c/` |
+| [C++](cpp/) | C++17 apps and plugins (Qt, JUCE, wxWidgets...) | CMake `find_package(purple)`, Conan or vcpkg |
+| [Rust](rust/) | Rust apps, Tauri apps and command-line tools | `cargo add usepurple` |
+| [Python](python/) | Python 3.9+ apps and tools | `pip install usepurple` |
+| [Unity](unity/) | Unity 2021.3+ games and apps, Mono and IL2CPP | Package Manager: `https://github.com/usepurple/sdks.git?path=unity` |
+| [Unreal Engine](unreal/) | Unreal Engine 5.3+ games and apps, C++ and Blueprints | Copy `unreal/Purple` into your project's `Plugins/` |
+
+Docs: [usepurple.dev/docs](https://usepurple.dev/docs/). Every SDK works the same way, described below, so an app can
+move between them, and they all pass the same test vectors in [`testdata/`](testdata/). Security reports:
+see [SECURITY.md](SECURITY.md).
+
+## What they do
+
+- **Activate** a key on this device: `POST /v1/licenses/activate` with the key, a device name, and the device's
+  fingerprint (so a reinstall reuses its seat instead of taking a new one).
+- **Check** it: `POST /v1/licenses/validate`. If purple can't be reached, the last saved reply is used instead.
+- **Deactivate**: `POST /v1/licenses/deactivate`, which frees the seat.
+- **Work offline.** Every reply carries a `purple` block: a base64url JSON `payload` and an Ed25519 `signature` over
+  that exact string. The SDK saves the last reply and, with no network, trusts it only if:
+  1. the signature checks out with one of the public keys built into the app (Settings, Developers, Signing keys);
+  2. the payload is for this app's `product_id`;
+  3. its `device` is this device's fingerprint, so a saved reply copied to another computer doesn't work;
+  4. `valid_until` hasn't passed (the license's offline grace, set on its tier);
+  5. the clock hasn't been turned back: if the time is more than a day before the latest time the SDK has seen, it's
+     refused until the app is back online.
+- **Free trials.** `startTrial` (C: `purple_start_trial`) asks `POST /v1/trials/start` with the product and the device
+  fingerprint, for products with a trial turned on. Each computer gets one trial per product: asking again, even after a
+  reinstall, returns the same trial and end date. It's saved and checked offline like an activation (`license.trial` is
+  true, it ends at `license.expires_at`); `check` refreshes it, and activating a key replaces it.
+- **Activate a computer that never goes online.** `offlineRequest` (C: `purple_offline_request`) makes a small
+  activation request file naming the app, the computer and its fingerprint. The person takes it to any computer that's
+  online, uploads it on their customer page under the key they want to use, and gets a license file back (a
+  `.purplelicense` file). `importLicenseFile` (C: `purple_import_license_file`) opens it on the offline computer, checks
+  it like any saved reply (signature, product, this device) and saves it. It counts as one of the key's devices and is
+  good until the key expires, or for 10 years for a key that never does. Keys that count launches need the internet,
+  so they can't be activated this way.
+- **Floating seats.** On a floating tier, a key's seats are shared: each open copy of the app holds one. Replies say
+  `floating`, `lease_expires_at` and `heartbeat_seconds`. While the app runs, the SDK checks in every
+  `heartbeat_seconds` (Swift, .NET and Node do it on their own; with C, call `purple_check` from a timer), and tells
+  the app when the answer changes (`onStateChange`, `StateChanged`). `release` (C: `purple_release`) gives the seat
+  back when the app quits and keeps the key; the next `check` takes a seat again. When every seat is in use the
+  reason is `no_seats` (with purple's message), the key is kept, and the SDK tries again every minute. A saved floating
+  reply is only good until its lease runs out, so these keys need a connection while the app is open; a computer that
+  never goes online uses a license file, which holds one seat until it's released.
+- **Know the device**: `deviceId` = lowercase hex SHA-256 of `purple-device-v1:{product_id}:{machine id}`, where the
+  machine id is the Mac's `IOPlatformUUID`, Windows' `MachineGuid`, or Linux's `/etc/machine-id`, lowercased and
+  trimmed. Every SDK gives the same value on the same machine.
+- **Check for updates**: `GET /v1/updates` with the app's version, platform, architecture, channel and (when there is
+  one) the license key. Downloads are checked against the SHA-256 purple sends.
+- **Beta toggle**: the app's own Beta switch picks the channel. Replies say `beta_allowed`, so the app can hide the
+  switch when the product doesn't offer betas (or only offers them to licensed copies). The choice is saved.
+
+## The state an app reads
+
+| Field | Meaning |
+| --- | --- |
+| `valid` | Use the paid features. |
+| `reason` | Why not, when `valid` is false: `no_license`, `not_activated`, `expired`, `disabled`, `wrong_product`, `wrong_device`, `offline_too_long`, `clock_changed`, `bad_signature`, `no_seats` (a floating key with every seat in use), `wrong_version` (the key is for other major versions), `no_launches`, `activation_limit` (every device the key allows is in use), `server` (purple said no; see `message`). |
+| `message` | purple's own words, to show the person (for example "This license key has reached the activation limit."). |
+| `offline` | This answer came from the saved reply, not from purple just now. |
+| `license` | The signed payload: tier, status, expiry, devices used and allowed, launches, and so on. |
+| `validUntil` | When the saved reply stops working without going online. |
+| `errorCode` | purple's stable code when it refused the request just now (`key_not_found`, `instance_not_found`, `expired`, `wrong_version`, `no_seats` and so on; see Error codes in the API reference). The `message` text may change; codes don't. |
+
+A refused reply never grants anything: its signed `valid` is false and it's good for that moment only. When purple says
+the key is suspended, expired, for another version or out of launches, the SDK saves that answer over the old one, so the
+app can't keep running offline on an earlier yes.
+
+## Where things are saved
+
+One small JSON file per product: the key, the instance, the last reply and the latest time seen. On a Mac (Swift) the
+key is kept in the Keychain instead. Default folders: `~/Library/Application Support/purple/`, `%APPDATA%\purple\`,
+`$XDG_CONFIG_HOME/purple/` (or `~/.config/purple/`). Every SDK lets the app choose its own folder.

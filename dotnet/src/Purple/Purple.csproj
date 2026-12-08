@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- purple licensing and updates for .NET apps (WinForms, WPF, Avalonia, MAUI, console). No dependencies. -->
+  <PropertyGroup>
+    <TargetFrameworks Condition="'$(TargetFrameworks)' == ''">netstandard2.0;net8.0</TargetFrameworks>
+    <LangVersion>10</LangVersion>
+    <Nullable>enable</Nullable>
+    <RootNamespace>UsePurple</RootNamespace>
+    <AssemblyName>UsePurple</AssemblyName>
+    <PackageId>UsePurple.Sdk</PackageId>
+    <Version>1.0.0</Version>
+    <Authors>purple</Authors>
+    <Description>purple licensing and updates: activation, offline checks with signed replies (Ed25519), device identity, update checks and a Beta toggle.</Description>
+    <PackageProjectUrl>https://usepurple.dev</PackageProjectUrl>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>CS1591</NoWarn>
+  </PropertyGroup>
+</Project>

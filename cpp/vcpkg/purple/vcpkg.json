@@ -1,0 +1,12 @@
+{
+  "name": "purple",
+  "version": "1.0.0",
+  "description": "purple licensing for C and C++ apps: activation, signed offline checks, trials, floating seats and updates.",
+  "homepage": "https://usepurple.dev/sdks/cpp",
+  "license": "MIT",
+  "dependencies": [
+    "curl",
+    { "name": "vcpkg-cmake", "host": true },
+    { "name": "vcpkg-cmake-config", "host": true }
+  ]
+}

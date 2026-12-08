@@ -1,0 +1,41 @@
+# purple for Unity
+
+purple licensing for Unity games and apps sold outside the big stores: activate a key once, then let players play
+offline with a signed reply the game checks itself. Trials, floating seats, launch-limited demos and update checks
+too. Unity 2021.3 and later, Mono and IL2CPP, on Mac, Windows and Linux builds.
+
+It's the same code as purple's .NET SDK (`UsePurple`), so a key behaves exactly as it does in every purple SDK.
+
+## Install
+
+In Unity, open Window, Package Manager, choose + and Add package from git URL, and paste:
+
+```
+https://github.com/usepurple/sdks.git?path=unity
+```
+
+Add `#1.0.0` to the end to stay on one version. Or add `"dev.usepurple.sdk"` with that URL to `Packages/manifest.json`.
+
+## Use it
+
+```csharp
+using UsePurple;
+
+var purple = new PurpleClient(new PurpleOptions {
+    ProductId = "prod_...", PublicKeys = new[] { "YOUR_PUBLIC_KEY" },   // Settings, Developers, Signing keys
+    AppVersion = Application.version });
+var state = await purple.CheckAsync();       // at launch: online if possible, the saved signed reply if not
+if (!state.Valid) licenseScreen.Show(state.Reason, state.Message);
+```
+
+`PurpleUnity.Options(productId, publicKey)` fills in the app version, the computer's name and a save file in
+`Application.persistentDataPath`. The License check sample (Package Manager, Samples) shows a whole launch check.
+
+- `await` in a MonoBehaviour comes back on the main thread, so you can update the UI right after.
+- Floating keys check in on their own while the game runs. The `StateChanged` event comes from a background thread:
+  store the state and act on it in `Update()`, rather than calling Unity from the event. Call `ReleaseAsync()` when the
+  game quits.
+- Copies sold on Steam or another store with its own licensing can skip purple's check there.
+
+See `../README.md` for how every purple SDK behaves, and `../dotnet/README.md` for the whole API. MIT License.
+Copyright (c) 2026 Fuse Labs.

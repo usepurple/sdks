@@ -1,0 +1,73 @@
+# purple for C++
+
+purple licensing and updates for C++17 apps and plugins (Qt, JUCE, wxWidgets or your own framework): activation,
+signed offline checks, trials, floating seats, offline activation and update checks. It's a header-only layer over
+purple's C library (`../c`), so a key behaves exactly as it does in every purple SDK.
+
+- RAII: a `purple::Client` frees itself, and moves but doesn't copy.
+- `std::string` and `std::optional` instead of buffers.
+- No exceptions: every call returns a value you check, so it fits code built with `-fno-exceptions`.
+
+## Add it
+
+**CMake, from source:**
+
+```cmake
+add_subdirectory(path/to/sdks/cpp)   # from github.com/usepurple/sdks
+target_link_libraries(my_app PRIVATE purple::purple)
+```
+
+**Installed, or through Conan or vcpkg:**
+
+```cmake
+find_package(purple CONFIG REQUIRED)
+target_link_libraries(my_app PRIVATE purple::purple)
+```
+
+- Install: `cmake -S cpp -B build && cmake --build build && cmake --install build --prefix /your/prefix`
+- Conan 2: `conan create cpp`, then `requires = "purple/1.0.0"`
+- vcpkg: `vcpkg install purple --overlay-ports=cpp/vcpkg`
+
+It needs libcurl (the package finds it; on Linux install `libcurl4-openssl-dev` or your distribution's equivalent).
+
+## Use it
+
+```cpp
+#include <purple/purple.hpp>
+
+purple::Config config;
+config.product_id = "prod_...";
+config.public_keys = { "YOUR_PUBLIC_KEY" };   // Settings, Developers, Signing keys
+config.app_version = "2.4.0";
+purple::Client client(config);
+
+auto state = client.check();                   // at launch: online, or the signed saved reply
+if (!state.valid) showLicenseWindow(state.reason, state.message);
+
+// When the person enters a key:
+state = client.activate(key);
+if (!state.valid && state.error_code == "activation_limit") { /* every device is in use */ }
+
+// Updates:
+auto u = client.check_for_updates();
+if (u.ok && u.update && u.update->url) client.download_update(*u.update, "/tmp/update.zip");
+```
+
+`purple::reason_name(state.reason)` gives the reason as every SDK writes it (`"no_license"`, `"offline_too_long"`, ...).
+If the config isn't usable (no public key, say), `client.ok()` is false, `client.error()` says why, and every call
+answers `valid == false` with that message.
+
+Floating keys: while the app runs, call `client.check()` every `*state.heartbeat_seconds` from a timer (off the UI or
+audio thread), and `client.release()` when it quits.
+
+A `Client` is not thread-safe: use it from one thread, or lock around calls. For plugins, check when the plugin loads,
+off the audio thread, and keep the answer for the session.
+
+## Test
+
+```sh
+cmake -S . -B build && cmake --build build && ./build/purple_cpp_test ../testdata
+```
+
+`PURPLE_FIXTURE=fixture.json` also runs the live tests against a local purple. See `../README.md` for how every purple
+SDK behaves.

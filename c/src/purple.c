@@ -1,0 +1,812 @@
+/* purple C SDK. See include/purple.h and sdks/README.md. */
+#include "purple.h"
+#include "purple_internal.h"
+#include "../vendor/monocypher/monocypher.h"
+
+#include <curl/curl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <errno.h>
+
+#ifdef _WIN32
+#  include <windows.h>
+#  include <direct.h>
+#  define PP_MKDIR(p) _mkdir(p)
+#else
+#  include <sys/stat.h>
+#  include <unistd.h>
+#  define PP_MKDIR(p) mkdir(p, 0700)
+#endif
+#ifdef __APPLE__
+#  include <CoreFoundation/CoreFoundation.h>
+#  include <IOKit/IOKitLib.h>
+#endif
+
+#define DEFAULT_API "https://api.usepurple.dev"
+#define DAY 86400LL
+
+struct purple_handle {
+    char *product_id, *app_version, *app_released_at, *api_base, *device_name, *store_path, *machine_id;
+    char **keys;
+    size_t key_count;
+    long timeout;
+    char device[65];
+    long long now_override;   /* tests only (purple_test_set_now) */
+};
+
+typedef struct {
+    char *license_key, *instance_id, *payload, *signature;
+    long long latest_seen;
+    int beta, beta_allowed;   /* beta_allowed: -1 unknown */
+    int trial;                /* a free trial is saved (no key) */
+    int floating;             /* a floating key: with no seat held, purple_check takes one */
+} saved_t;
+
+static char *dup_or_null(const char *s) { return s && *s ? strdup(s) : NULL; }
+static void copy(char *dst, size_t cap, const char *src) { if (!cap) return; if (!src) { dst[0] = 0; return; } strncpy(dst, src, cap - 1); dst[cap - 1] = 0; }
+static long long now_s(purple_t *p) { return p->now_override ? p->now_override : (long long)time(NULL); }
+
+/* Tests can pin the clock (not in the public header). */
+void purple_test_set_now(purple_t *p, long long unix_seconds) { p->now_override = unix_seconds; }
+
+const char *purple_reason_name(purple_reason r) {
+    static const char *names[] = {"ok", "no_license", "not_activated", "expired", "disabled", "wrong_product", "wrong_device",
+                                  "offline_too_long", "clock_changed", "bad_signature", "server", "no_seats",
+                                  "wrong_version", "no_launches", "activation_limit"};
+    return (unsigned)r < sizeof names / sizeof names[0] ? names[r] : "server";
+}
+
+/* The reason for a refusal purple explained with a stable error code. */
+static purple_reason reason_for(const char *code, purple_reason fallback) {
+    if (!code) return fallback;
+    if (!strcmp(code, "key_not_found")) return PURPLE_NO_LICENSE;
+    if (!strcmp(code, "instance_not_found")) return PURPLE_NOT_ACTIVATED;
+    if (!strcmp(code, "disabled")) return PURPLE_DISABLED;
+    if (!strcmp(code, "expired")) return PURPLE_EXPIRED;
+    if (!strcmp(code, "wrong_version")) return PURPLE_WRONG_VERSION;
+    if (!strcmp(code, "no_launches")) return PURPLE_NO_LAUNCHES;
+    if (!strcmp(code, "activation_limit")) return PURPLE_ACTIVATION_LIMIT;
+    if (!strcmp(code, "no_seats")) return PURPLE_NO_SEATS;
+    return fallback;
+}
+
+/* ---------------------------------------------------------------------------------------------------------------- */
+/* Signatures and the device */
+
+int purple_verify_signature(const char *payload, const char *sig_b64url, const char *const *keys, size_t count) {
+    uint8_t sig[64 + 4], pk[32 + 4], hash[64], hram[32];
+    size_t i;
+    if (!payload || !sig_b64url || pp_b64_decode(sig_b64url, sig, sizeof sig) != 64) return 0;
+    for (i = 0; i < count; i++) {
+        pp_sha512 h;
+        if (!keys[i] || pp_b64_decode(keys[i], pk, sizeof pk) != 32) continue;
+        /* Ed25519: check [s]B = R + [SHA-512(R || A || M)]A, with Monocypher's equation check. */
+        pp_sha512_init(&h);
+        pp_sha512_update(&h, sig, 32);
+        pp_sha512_update(&h, pk, 32);
+        pp_sha512_update(&h, payload, strlen(payload));
+        pp_sha512_final(&h, hash);
+        crypto_eddsa_reduce(hram, hash);
+        if (crypto_eddsa_check_equation(sig, pk, hram) == 0) return 1;
+    }
+    return 0;
+}
+
+static void hex(const uint8_t *in, size_t n, char *out) {
+    static const char d[] = "0123456789abcdef";
+    size_t i;
+    for (i = 0; i < n; i++) { out[i*2] = d[in[i] >> 4]; out[i*2+1] = d[in[i] & 15]; }
+    out[n*2] = 0;
+}
+
+void purple_device_id_for(const char *product_id, const char *machine_id, char out[65]) {
+    pp_sha256 c;
+    uint8_t h[32];
+    const char *s = machine_id ? machine_id : "", *e;
+    char *low;
+    size_t n, i;
+    while (*s == ' ' || *s == '\t' || *s == '\n' || *s == '\r') s++;
+    e = s + strlen(s);
+    while (e > s && (e[-1] == ' ' || e[-1] == '\t' || e[-1] == '\n' || e[-1] == '\r')) e--;
+    n = (size_t)(e - s);
+    low = (char *)malloc(n + 1);
+    for (i = 0; i < n; i++) low[i] = (s[i] >= 'A' && s[i] <= 'Z') ? (char)(s[i] + 32) : s[i];
+    pp_sha256_init(&c);
+    pp_sha256_update(&c, "purple-device-v1:", 17);
+    pp_sha256_update(&c, product_id, strlen(product_id));
+    pp_sha256_update(&c, ":", 1);
+    pp_sha256_update(&c, low, n);
+    pp_sha256_final(&c, h);
+    free(low);
+    hex(h, 32, out);
+}
+
+static void raw_machine_id(char *out, size_t cap) {
+    out[0] = 0;
+#if defined(__APPLE__)
+    {
+        io_service_t svc = IOServiceGetMatchingService(0 /* kIOMainPortDefault */, IOServiceMatching("IOPlatformExpertDevice"));
+        if (svc) {
+            CFStringRef s = (CFStringRef)IORegistryEntryCreateCFProperty(svc, CFSTR("IOPlatformUUID"), kCFAllocatorDefault, 0);
+            if (s) { CFStringGetCString(s, out, (CFIndex)cap, kCFStringEncodingUTF8); CFRelease(s); }
+            IOObjectRelease(svc);
+        }
+    }
+#elif defined(_WIN32)
+    {
+        DWORD len = (DWORD)cap;
+        if (RegGetValueA(HKEY_LOCAL_MACHINE, "SOFTWARE\\Microsoft\\Cryptography", "MachineGuid", RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY, NULL, out, &len) != ERROR_SUCCESS) out[0] = 0;
+    }
+#else
+    {
+        const char *paths[] = {"/etc/machine-id", "/var/lib/dbus/machine-id"};
+        size_t i;
+        for (i = 0; i < 2 && !out[0]; i++) {
+            FILE *f = fopen(paths[i], "r");
+            if (f) { if (!fgets(out, (int)cap, f)) out[0] = 0; fclose(f); }
+        }
+    }
+#endif
+    if (!out[0]) {
+        char host[256] = "unknown";
+#ifdef _WIN32
+        DWORD n = sizeof host; GetComputerNameA(host, &n);
+#else
+        gethostname(host, sizeof host);
+#endif
+        snprintf(out, cap, "host:%s", host);
+    }
+}
+
+const char *purple_device_id(purple_t *p) {
+    if (!p->device[0]) {
+        char raw[256];
+        if (p->machine_id) copy(raw, sizeof raw, p->machine_id); else raw_machine_id(raw, sizeof raw);
+        purple_device_id_for(p->product_id, raw, p->device);
+    }
+    return p->device;
+}
+
+/* ---------------------------------------------------------------------------------------------------------------- */
+/* Saving */
+
+static void mkdirs(const char *path) {
+    char *t = strdup(path), *q;
+    for (q = t + 1; *q; q++) if (*q == '/' || *q == '\\') { char c = *q; *q = 0; PP_MKDIR(t); *q = c; }
+    free(t);
+}
+static char *default_store(const char *product_id) {
+    char base[1024], *out;
+    const char *home;
+    size_t i, n;
+#if defined(_WIN32)
+    const char *appdata = getenv("APPDATA");
+    snprintf(base, sizeof base, "%s\\purple", appdata ? appdata : ".");
+#elif defined(__APPLE__)
+    home = getenv("HOME");
+    snprintf(base, sizeof base, "%s/Library/Application Support/purple", home ? home : ".");
+#else
+    const char *xdg = getenv("XDG_CONFIG_HOME");
+    home = getenv("HOME");
+    if (xdg && *xdg) snprintf(base, sizeof base, "%s/purple", xdg); else snprintf(base, sizeof base, "%s/.config/purple", home ? home : ".");
+#endif
+    n = strlen(base) + strlen(product_id) + 8;
+    out = (char *)malloc(n);
+    snprintf(out, n, "%s/%s.json", base, product_id);
+    for (i = strlen(base) + 1; out[i]; i++) if (!(out[i] == '.' || out[i] == '-' || out[i] == '_' || (out[i] >= '0' && out[i] <= '9') || (out[i] >= 'a' && out[i] <= 'z') || (out[i] >= 'A' && out[i] <= 'Z'))) out[i] = '_';
+    return out;
+}
+static void saved_free(saved_t *s) { free(s->license_key); free(s->instance_id); free(s->payload); free(s->signature); memset(s, 0, sizeof *s); s->beta_allowed = -1; }
+static saved_t load(purple_t *p) {
+    saved_t s;
+    FILE *f;
+    memset(&s, 0, sizeof s); s.beta_allowed = -1;
+    f = fopen(p->store_path, "rb");
+    if (f) {
+        pp_buf b = {0};
+        char chunk[4096];
+        size_t n;
+        pj *j;
+        while ((n = fread(chunk, 1, sizeof chunk, f)) > 0) pp_buf_add(&b, chunk, n);
+        fclose(f);
+        j = pj_parse(b.s);
+        if (j) {
+            double v;
+            if (pj_has_number(j, "v", &v) && v == 1) {
+                s.license_key = dup_or_null(pj_str(j, "license_key"));
+                s.instance_id = dup_or_null(pj_str(j, "instance_id"));
+                s.payload = dup_or_null(pj_str(j, "payload"));
+                s.signature = dup_or_null(pj_str(j, "signature"));
+                s.latest_seen = pj_str(j, "latest_seen") ? pp_parse_time(pj_str(j, "latest_seen")) : 0;
+                if (s.latest_seen < 0) s.latest_seen = 0;
+                s.beta = pj_is_true(j, "beta");
+                s.trial = pj_is_true(j, "trial");
+                s.floating = pj_is_true(j, "floating");
+                s.beta_allowed = pj_is_null(j, "beta_allowed") ? -1 : pj_is_true(j, "beta_allowed");
+            }
+            pj_free(j);
+        }
+        pp_buf_free(&b);
+    }
+    return s;
+}
+static void save(purple_t *p, const saved_t *s) {
+    pp_buf b = {0};
+    char t[32], *tmp;
+    FILE *f;
+    size_t n;
+    pp_buf_adds(&b, "{\"v\":1,\"license_key\":"); pp_buf_json_string(&b, s->license_key);
+    pp_buf_adds(&b, ",\"instance_id\":"); pp_buf_json_string(&b, s->instance_id);
+    pp_buf_adds(&b, ",\"payload\":"); pp_buf_json_string(&b, s->payload);
+    pp_buf_adds(&b, ",\"signature\":"); pp_buf_json_string(&b, s->signature);
+    pp_buf_adds(&b, ",\"latest_seen\":");
+    if (s->latest_seen > 0) { pp_format_time(s->latest_seen, t); pp_buf_json_string(&b, t); } else pp_buf_adds(&b, "null");
+    pp_buf_adds(&b, s->beta ? ",\"beta\":true" : ",\"beta\":false");
+    if (s->trial) pp_buf_adds(&b, ",\"trial\":true");
+    if (s->floating) pp_buf_adds(&b, ",\"floating\":true");
+    pp_buf_adds(&b, s->beta_allowed < 0 ? ",\"beta_allowed\":null}" : s->beta_allowed ? ",\"beta_allowed\":true}" : ",\"beta_allowed\":false}");
+    mkdirs(p->store_path);
+    n = strlen(p->store_path) + 5;
+    tmp = (char *)malloc(n);
+    snprintf(tmp, n, "%s.tmp", p->store_path);
+    f = fopen(tmp, "wb");
+    if (f) {
+        fwrite(b.s, 1, b.len, f);
+        fclose(f);
+#ifndef _WIN32
+        chmod(tmp, 0600);
+#else
+        remove(p->store_path);
+#endif
+        rename(tmp, p->store_path);
+    }
+    free(tmp);
+    pp_buf_free(&b);
+}
+
+/* ---------------------------------------------------------------------------------------------------------------- */
+/* HTTP */
+
+static size_t on_body(char *ptr, size_t size, size_t n, void *ud) { pp_buf_add((pp_buf *)ud, ptr, size * n); return size * n; }
+static int global_init_done = 0;
+
+/* Returns the HTTP status, or 0 if purple couldn't be reached. body gets the reply. */
+static long http(purple_t *p, const char *method, const char *url, const char *json, pp_buf *body) {
+    CURL *c;
+    struct curl_slist *h = NULL;
+    long status = 0;
+    char ua[64];
+    if (!global_init_done) { curl_global_init(CURL_GLOBAL_DEFAULT); global_init_done = 1; }
+    c = curl_easy_init();
+    if (!c) return 0;
+    snprintf(ua, sizeof ua, "purple-c/%s", PURPLE_SDK_VERSION);
+    h = curl_slist_append(h, "Accept: application/json");
+    if (json) h = curl_slist_append(h, "Content-Type: application/json");
+    curl_easy_setopt(c, CURLOPT_URL, url);
+    curl_easy_setopt(c, CURLOPT_HTTPHEADER, h);
+    curl_easy_setopt(c, CURLOPT_USERAGENT, ua);
+    curl_easy_setopt(c, CURLOPT_TIMEOUT, p->timeout);
+    curl_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
+    curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, on_body);
+    curl_easy_setopt(c, CURLOPT_WRITEDATA, body);
+    if (!strcmp(method, "POST")) curl_easy_setopt(c, CURLOPT_POSTFIELDS, json ? json : "");
+    if (curl_easy_perform(c) == CURLE_OK) curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &status);
+    curl_slist_free_all(h);
+    curl_easy_cleanup(c);
+    return status;
+}
+
+/* ---------------------------------------------------------------------------------------------------------------- */
+
+purple_t *purple_new(const purple_config *cfg, char *err, size_t err_len) {
+    purple_t *p;
+    size_t i;
+    if (err && err_len) err[0] = 0;
+    if (!cfg || !cfg->product_id || !*cfg->product_id) { if (err) copy(err, err_len, "purple: product_id is required."); return NULL; }
+    if (!cfg->public_keys || !cfg->public_key_count) { if (err) copy(err, err_len, "purple: add your public signing key (Settings, Developers) to public_keys."); return NULL; }
+    if (!cfg->app_version || !*cfg->app_version) { if (err) copy(err, err_len, "purple: app_version is required."); return NULL; }
+    p = (purple_t *)calloc(1, sizeof *p);
+    p->product_id = strdup(cfg->product_id);
+    p->app_version = strdup(cfg->app_version);
+    p->app_released_at = dup_or_null(cfg->app_released_at);
+    p->api_base = strdup(cfg->api_base && *cfg->api_base ? cfg->api_base : DEFAULT_API);
+    { size_t n = strlen(p->api_base); while (n && p->api_base[n - 1] == '/') p->api_base[--n] = 0; }
+    if (cfg->device_name && *cfg->device_name) p->device_name = strdup(cfg->device_name);
+    else {
+        char host[256] = "Computer";
+#ifdef _WIN32
+        DWORD n = sizeof host; GetComputerNameA(host, &n);
+#else
+        gethostname(host, sizeof host);
+#endif
+        p->device_name = strdup(host);
+    }
+    p->store_path = cfg->store_path && *cfg->store_path ? strdup(cfg->store_path) : default_store(cfg->product_id);
+    p->machine_id = dup_or_null(cfg->machine_id);
+    p->keys = (char **)calloc(cfg->public_key_count, sizeof(char *));
+    for (i = 0; i < cfg->public_key_count; i++) p->keys[p->key_count++] = strdup(cfg->public_keys[i] ? cfg->public_keys[i] : "");
+    p->timeout = cfg->timeout_seconds > 0 ? cfg->timeout_seconds : 10;
+    return p;
+}
+
+void purple_free(purple_t *p) {
+    size_t i;
+    if (!p) return;
+    for (i = 0; i < p->key_count; i++) free(p->keys[i]);
+    free(p->keys); free(p->product_id); free(p->app_version); free(p->app_released_at); free(p->api_base);
+    free(p->device_name); free(p->store_path); free(p->machine_id); free(p);
+}
+
+static purple_state blank(const saved_t *s, int offline) {
+    purple_state r;
+    memset(&r, 0, sizeof r);
+    r.offline = offline;
+    r.activation_limit = -1; r.launches_left = -1;
+    if (s) copy(r.license_key, sizeof r.license_key, s->license_key);
+    return r;
+}
+static purple_state fail(purple_state r, purple_reason why, const char *msg) { r.valid = 0; r.reason = why; if (msg) copy(r.message, sizeof r.message, msg); return r; }
+
+/* Whether a saved payload is for a floating key. */
+static int purple__payload_floating(const char *payload) {
+    uint8_t *raw = (uint8_t *)malloc(strlen(payload) + 4);
+    long n = pp_b64_decode(payload, raw, strlen(payload) + 4);
+    int f = 0;
+    if (n >= 0) { pj *lic; raw[n] = 0; lic = pj_parse((const char *)raw); if (lic) { f = pj_is_true(lic, "floating"); pj_free(lic); } }
+    free(raw);
+    return f;
+}
+
+/* Decide from a signed payload, the same way as every purple SDK. */
+static purple_state judge(purple_t *p, saved_t *s, const char *payload, const char *signature, int offline, const char *server_msg) {
+    purple_state r = blank(s, offline);
+    uint8_t *raw;
+    long n;
+    pj *lic;
+    const char *st;
+    double d;
+    long long now, latest, until;
+    if (server_msg) copy(r.message, sizeof r.message, server_msg);
+    if (!purple_verify_signature(payload, signature, (const char *const *)p->keys, p->key_count)) return fail(r, PURPLE_BAD_SIGNATURE, NULL);
+    raw = (uint8_t *)malloc(strlen(payload) + 4);
+    n = pp_b64_decode(payload, raw, strlen(payload) + 4);
+    if (n < 0) { free(raw); return fail(r, PURPLE_BAD_SIGNATURE, NULL); }
+    raw[n] = 0;
+    lic = pj_parse((const char *)raw);
+    copy(r.license_json, sizeof r.license_json, (const char *)raw);
+    free(raw);
+    if (!lic) return fail(r, PURPLE_BAD_SIGNATURE, NULL);
+    copy(r.license_id, sizeof r.license_id, pj_str(lic, "license_id"));
+    copy(r.tier, sizeof r.tier, pj_str(lic, "tier"));
+    st = pj_str(lic, "status");
+    copy(r.status, sizeof r.status, st);
+    copy(r.instance_id, sizeof r.instance_id, pj_str(lic, "instance_id"));
+    copy(r.expires_at, sizeof r.expires_at, pj_str(lic, "expires_at"));
+    copy(r.valid_until, sizeof r.valid_until, pj_str(lic, "valid_until"));
+    if (pj_has_number(lic, "activation_limit", &d)) r.activation_limit = (long)d;
+    if (pj_has_number(lic, "activation_usage", &d)) r.activation_usage = (long)d;
+    if (pj_has_number(lic, "launches_left", &d)) r.launches_left = (long)d;
+    r.test_mode = pj_is_true(lic, "test_mode");
+    r.trial = pj_is_true(lic, "trial");
+    r.floating = pj_is_true(lic, "floating");
+    if (pj_has_number(lic, "heartbeat_seconds", &d)) r.heartbeat_seconds = (long)d;
+    copy(r.lease_expires_at, sizeof r.lease_expires_at, pj_str(lic, "lease_expires_at"));
+#define DONE(why) do { purple_reason why_ = (why); pj_free(lic); return fail(r, why_, NULL); } while (0)
+    if (!pj_str(lic, "product_id") || strcmp(pj_str(lic, "product_id"), p->product_id)) DONE(PURPLE_WRONG_PRODUCT);
+    /* A "no" from purple (suspended, expired) comes without an instance, so it's decided first. */
+    if (st && !strcmp(st, "disabled")) DONE(PURPLE_DISABLED);
+    if (!pj_is_true(lic, "valid")) DONE(reason_for(pj_str(lic, "error_code"), st && !strcmp(st, "expired") ? PURPLE_EXPIRED : PURPLE_SERVER));
+    if (!pj_str(lic, "instance_id") || !s->instance_id || strcmp(pj_str(lic, "instance_id"), s->instance_id)) DONE(PURPLE_NOT_ACTIVATED);
+    if (pj_str(lic, "device") && strcmp(pj_str(lic, "device"), purple_device_id(p))) DONE(PURPLE_WRONG_DEVICE);
+    now = now_s(p);
+    latest = s->latest_seen;
+    { long long checked = pp_parse_time(pj_str(lic, "checked_at")); if (checked > latest) latest = checked; }
+    if (offline && now < latest - DAY) DONE(PURPLE_CLOCK_CHANGED);
+    if (now > latest) { s->latest_seen = now; save(p, s); }
+    until = pp_parse_time(pj_str(lic, "valid_until"));
+    if (offline && (until < 0 || now > until)) DONE(pj_is_null(lic, "launch_limit") ? PURPLE_OFFLINE_TOO_LONG : PURPLE_NOT_ACTIVATED);
+#undef DONE
+    pj_free(lic);
+    r.valid = 1; r.reason = PURPLE_OK;
+    return r;
+}
+
+purple_state purple_status(purple_t *p) {
+    saved_t s = load(p);
+    purple_state r;
+    if (!s.license_key && !(s.trial && s.payload)) r = fail(blank(&s, 1), PURPLE_NO_LICENSE, NULL);
+    else if (!s.payload || !s.signature || !s.instance_id) r = fail(blank(&s, 1), PURPLE_NOT_ACTIVATED, NULL);
+    else r = judge(p, &s, s.payload, s.signature, 1, NULL);
+    saved_free(&s);
+    return r;
+}
+
+/* POST /v1/licenses/{kind}. Returns the HTTP status (0 = unreachable) and the parsed reply. */
+static long call(purple_t *p, const char *kind, const saved_t *s, pj **reply) {
+    pp_buf body = {0}, out = {0};
+    char url[1200];
+    long status;
+    pp_buf_adds(&body, "{\"license_key\":"); pp_buf_json_string(&body, s->license_key ? s->license_key : "");
+    pp_buf_adds(&body, ",\"product_id\":"); pp_buf_json_string(&body, p->product_id);
+    pp_buf_adds(&body, ",\"app_version\":"); pp_buf_json_string(&body, p->app_version);
+    if (p->app_released_at) { pp_buf_adds(&body, ",\"app_released_at\":"); pp_buf_json_string(&body, p->app_released_at); }
+    if (!strcmp(kind, "activate")) {
+        pp_buf_adds(&body, ",\"instance_name\":"); pp_buf_json_string(&body, p->device_name);
+        pp_buf_adds(&body, ",\"fingerprint\":"); pp_buf_json_string(&body, purple_device_id(p));
+    } else { pp_buf_adds(&body, ",\"instance_id\":"); pp_buf_json_string(&body, s->instance_id ? s->instance_id : ""); }
+    pp_buf_adds(&body, "}");
+    snprintf(url, sizeof url, "%s/v1/licenses/%s", p->api_base, kind);
+    status = http(p, "POST", url, body.s, &out);
+    *reply = status ? pj_parse(out.s) : NULL;
+    if (status && !*reply) status = 0;   /* not JSON: treat as unreachable */
+    pp_buf_free(&body); pp_buf_free(&out);
+    return status;
+}
+
+purple_state purple_activate(purple_t *p, const char *key) {
+    saved_t s = load(p), prev;
+    pj *j = NULL;
+    long status;
+    const pj *block;
+    const char *payload, *sig, *msg;
+    purple_state r;
+    char *k = strdup(key ? key : ""), *t = k;
+    while (*t == ' ' || *t == '\t' || *t == '\n') t++;
+    { size_t n = strlen(t); while (n && (t[n - 1] == ' ' || t[n - 1] == '\n' || t[n - 1] == '\r' || t[n - 1] == '\t')) t[--n] = 0; }
+    prev = s;
+    memset(&s, 0, sizeof s);
+    s.license_key = strdup(t); s.latest_seen = prev.latest_seen; s.beta = prev.beta; s.beta_allowed = prev.beta_allowed; s.floating = prev.floating;
+    free(k);
+    status = call(p, "activate", &s, &j);
+    if (!status) {
+        r = fail(blank(&s, 1), PURPLE_SERVER, "Couldn't reach the license server. Check your internet connection and try again.");
+        saved_free(&s); saved_free(&prev);
+        return r;
+    }
+    block = pj_get(j, "purple");
+    payload = pj_str(block, "payload"); sig = pj_str(block, "signature"); msg = pj_str(j, "error");
+    if (!pj_is_true(j, "activated") || !payload || !sig) {
+        const char *code = pj_str(j, "error_code");
+        int no_seats = code && !strcmp(code, "no_seats");
+        purple_reason why = reason_for(code, status == 404 ? PURPLE_NO_LICENSE : PURPLE_SERVER);
+        r = fail(blank(&s, 0), why, msg);
+        r.floating = no_seats;
+        copy(r.error_code, sizeof r.error_code, code);
+        /* Floating, all seats taken: keep the key, so the next purple_check tries for a seat again. */
+        if (no_seats) { s.floating = 1; save(p, &s); }
+        { const pj *reg = pj_get(j, "registration"); copy(r.registration_url, sizeof r.registration_url, pj_str(reg, "url")); }
+        if (payload) {
+            /* Show the license's details (status, tier) even though it's a no. */
+            uint8_t *raw = (uint8_t *)malloc(strlen(payload) + 4);
+            long n = pp_b64_decode(payload, raw, strlen(payload) + 4);
+            if (n >= 0) { pj *lic; raw[n] = 0; lic = pj_parse((const char *)raw);
+                if (lic) { const char *st = pj_str(lic, "status"); copy(r.status, sizeof r.status, st);
+                    if (!code) {
+                        if (st && !strcmp(st, "expired")) r.reason = PURPLE_EXPIRED;
+                        else if (st && !strcmp(st, "disabled")) r.reason = PURPLE_DISABLED;
+                    }
+                    pj_free(lic); } }
+            free(raw);
+        }
+        /* Keep whatever worked before: a wrong key typed later shouldn't sign anyone out. */
+        pj_free(j); saved_free(&s); saved_free(&prev);
+        return r;
+    }
+    s.instance_id = dup_or_null(pj_str(pj_get(j, "instance"), "id"));
+    s.payload = strdup(payload); s.signature = strdup(sig);
+    s.floating = purple__payload_floating(payload);
+    save(p, &s);
+    r = judge(p, &s, s.payload, s.signature, 0, msg);
+    pj_free(j); saved_free(&s); saved_free(&prev);
+    return r;
+}
+
+/* This device's activation is gone: purple said so with a code, or (older servers) in its message. */
+static int instance_gone(const char *code, const char *msg) {
+    if (code) return !strcmp(code, "instance_not_found");
+    return msg && strstr(msg, "instance") != NULL;
+}
+
+purple_state purple_check(purple_t *p) {
+    saved_t s = load(p);
+    pj *j = NULL;
+    long status;
+    const pj *block;
+    const char *payload, *sig, *msg;
+    purple_state r;
+    if (!s.license_key && s.trial) { saved_free(&s); return purple_start_trial(p); }
+    /* Floating, no seat held (after purple_release, or when all were taken): take one. */
+    if (s.license_key && !s.instance_id && s.floating) { char *k = strdup(s.license_key); saved_free(&s); r = purple_activate(p, k); free(k); return r; }
+    if (!s.license_key || !s.instance_id) { saved_free(&s); return purple_status(p); }
+    status = call(p, "validate", &s, &j);
+    if (!status || status >= 500) { pj_free(j); saved_free(&s); return purple_status(p); }
+    block = pj_get(j, "purple");
+    payload = pj_str(block, "payload"); sig = pj_str(block, "signature"); msg = pj_str(j, "error");
+    {
+        /* Floating: this copy's seat was freed (by the buyer, or after it stopped checking in). Take one again. */
+        int was_floating = s.floating || (s.payload && purple__payload_floating(s.payload));
+        const char *code = pj_str(j, "error_code");
+        if (was_floating && status == 404 && instance_gone(code, msg)) { char *k = strdup(s.license_key); pj_free(j); saved_free(&s); r = purple_activate(p, k); free(k); return r; }
+        if (code && !strcmp(code, "no_seats")) { r = fail(blank(&s, 0), PURPLE_NO_SEATS, msg); r.floating = 1; copy(r.error_code, sizeof r.error_code, code); pj_free(j); saved_free(&s); return r; }
+    }
+    if (status == 404) {
+        /* The key or this device's activation is gone (deleted, or the device was removed in the dashboard). */
+        const char *code = pj_str(j, "error_code");
+        int inst = instance_gone(code, msg);
+        free(s.payload); free(s.signature); s.payload = s.signature = NULL;
+        if (inst) { free(s.instance_id); s.instance_id = NULL; }
+        save(p, &s);
+        r = fail(blank(&s, 0), inst ? PURPLE_NOT_ACTIVATED : PURPLE_NO_LICENSE, msg);
+        copy(r.error_code, sizeof r.error_code, code);
+        pj_free(j); saved_free(&s);
+        return r;
+    }
+    if (!payload || !sig) { pj_free(j); saved_free(&s); return purple_status(p); }
+    /* A refusal (expired, suspended, wrong version, ...) replaces the saved reply, so the app can't keep running on an older yes offline. */
+    free(s.payload); free(s.signature);
+    s.payload = strdup(payload); s.signature = strdup(sig);
+    save(p, &s);
+    r = judge(p, &s, s.payload, s.signature, 0, msg);
+    copy(r.error_code, sizeof r.error_code, pj_str(j, "error_code"));
+    pj_free(j); saved_free(&s);
+    return r;
+}
+
+char *purple_offline_request(purple_t *p) {
+    pp_buf b = {0};
+    char when[32];
+    time_t t = (time_t)now_s(p);
+    struct tm tmv;
+#ifdef _WIN32
+    gmtime_s(&tmv, &t);
+#else
+    gmtime_r(&t, &tmv);
+#endif
+    strftime(when, sizeof when, "%Y-%m-%dT%H:%M:%SZ", &tmv);
+    pp_buf_adds(&b, "{\n  \"format\": \"purple-activation-request\",\n  \"v\": 1,\n  \"product_id\": "); pp_buf_json_string(&b, p->product_id);
+    pp_buf_adds(&b, ",\n  \"fingerprint\": "); pp_buf_json_string(&b, purple_device_id(p));
+    pp_buf_adds(&b, ",\n  \"instance_name\": "); pp_buf_json_string(&b, p->device_name);
+    pp_buf_adds(&b, ",\n  \"app_version\": "); pp_buf_json_string(&b, p->app_version);
+    pp_buf_adds(&b, ",\n  \"created_at\": "); pp_buf_json_string(&b, when);
+    pp_buf_adds(&b, "\n}\n");
+    return b.s;
+}
+
+purple_state purple_import_license_file(purple_t *p, const char *text) {
+    pj *f = text ? pj_parse(text) : NULL;
+    saved_t prev, s;
+    purple_state r;
+    double v = 0;
+    const char *fmt = pj_str(f, "format"), *key = pj_str(f, "license_key"), *inst = pj_str(f, "instance_id"), *payload = pj_str(f, "payload"), *sig = pj_str(f, "signature");
+    if (!f || !fmt || strcmp(fmt, "purple-license") || !pj_has_number(f, "v", &v) || v != 1 || !key || !inst || !payload || !sig) {
+        pj_free(f);
+        return fail(blank(NULL, 1), PURPLE_BAD_SIGNATURE, "That isn't a purple license file.");
+    }
+    prev = load(p);
+    memset(&s, 0, sizeof s);
+    s.license_key = strdup(key); s.instance_id = strdup(inst); s.payload = strdup(payload); s.signature = strdup(sig);
+    s.latest_seen = prev.latest_seen; s.beta = prev.beta; s.beta_allowed = prev.beta_allowed;
+    pj_free(f);
+    r = judge(p, &s, s.payload, s.signature, 1, NULL);
+    save(p, r.valid ? &s : &prev);
+    saved_free(&s); saved_free(&prev);
+    return r;
+}
+
+purple_state purple_start_trial(purple_t *p) {
+    saved_t s = load(p), t;
+    pp_buf body = {0}, out = {0};
+    char url[1200];
+    long status;
+    pj *j = NULL;
+    const pj *block;
+    const char *payload, *sig, *msg;
+    purple_state r;
+    if (s.license_key) { saved_free(&s); return purple_check(p); }
+    pp_buf_adds(&body, "{\"product_id\":"); pp_buf_json_string(&body, p->product_id);
+    pp_buf_adds(&body, ",\"fingerprint\":"); pp_buf_json_string(&body, purple_device_id(p));
+    pp_buf_adds(&body, ",\"instance_name\":"); pp_buf_json_string(&body, p->device_name);
+    pp_buf_adds(&body, ",\"app_version\":"); pp_buf_json_string(&body, p->app_version);
+    pp_buf_adds(&body, "}");
+    snprintf(url, sizeof url, "%s/v1/trials/start", p->api_base);
+    status = http(p, "POST", url, body.s, &out);
+    j = status ? pj_parse(out.s) : NULL;
+    pp_buf_free(&body); pp_buf_free(&out);
+    block = pj_get(j, "purple");
+    payload = pj_str(block, "payload"); sig = pj_str(block, "signature"); msg = pj_str(j, "error");
+    if (!j || !payload || !sig) {
+        int had = s.trial && s.payload;
+        if (had && (!j || status >= 500)) { pj_free(j); saved_free(&s); return purple_status(p); }
+        r = fail(blank(NULL, !j), PURPLE_SERVER, j ? msg : "Couldn't reach the license server. Check your internet connection and try again.");
+        pj_free(j); saved_free(&s);
+        return r;
+    }
+    memset(&t, 0, sizeof t);
+    t.trial = 1; t.latest_seen = s.latest_seen; t.beta = s.beta; t.beta_allowed = s.beta_allowed;
+    t.payload = strdup(payload); t.signature = strdup(sig);
+    { uint8_t *raw = (uint8_t *)malloc(strlen(payload) + 4); long n = pp_b64_decode(payload, raw, strlen(payload) + 4);
+      if (n >= 0) { pj *lic; raw[n] = 0; lic = pj_parse((const char *)raw); t.instance_id = dup_or_null(pj_str(lic, "instance_id")); pj_free(lic); }
+      free(raw); }
+    r = judge(p, &t, t.payload, t.signature, 0, msg);
+    if (r.trial) save(p, &t);
+    pj_free(j); saved_free(&s); saved_free(&t);
+    return r;
+}
+
+void purple_forget(purple_t *p) {
+    saved_t s = load(p), keep;
+    memset(&keep, 0, sizeof keep);
+    keep.beta = s.beta; keep.beta_allowed = s.beta_allowed;
+    save(p, &keep);
+    saved_free(&s);
+}
+
+int purple_release(purple_t *p, char *message, size_t len) {
+    saved_t s = load(p);
+    pj *j = NULL;
+    long status;
+    int ok;
+    if (message && len) message[0] = 0;
+    if (!s.license_key || !s.instance_id || !s.payload || !purple__payload_floating(s.payload)) { saved_free(&s); return 1; }
+    status = call(p, "deactivate", &s, &j);
+    if (!status) { if (message) copy(message, len, "Couldn't reach the license server. The seat comes back on its own in a few minutes."); saved_free(&s); return 0; }
+    ok = pj_is_true(j, "deactivated") || status == 404;
+    if (ok) { free(s.instance_id); free(s.payload); free(s.signature); s.instance_id = s.payload = s.signature = NULL; s.floating = 1; save(p, &s); }
+    else if (message) copy(message, len, pj_str(j, "error"));
+    pj_free(j); saved_free(&s);
+    return ok;
+}
+
+int purple_deactivate(purple_t *p, char *message, size_t len) {
+    saved_t s = load(p);
+    pj *j = NULL;
+    long status;
+    int ok;
+    if (message && len) message[0] = 0;
+    if (!s.license_key || !s.instance_id) { saved_free(&s); purple_forget(p); return 1; }
+    status = call(p, "deactivate", &s, &j);
+    if (!status) { if (message) copy(message, len, "Couldn't reach the license server. Check your internet connection and try again."); saved_free(&s); return 0; }
+    ok = pj_is_true(j, "deactivated") || status == 404;
+    if (ok) purple_forget(p); else if (message) copy(message, len, pj_str(j, "error"));
+    pj_free(j); saved_free(&s);
+    return ok;
+}
+
+/* ---------------------------------------------------------------------------------------------------------------- */
+/* Updates */
+
+void purple_set_beta(purple_t *p, int on) { saved_t s = load(p); s.beta = on ? 1 : 0; save(p, &s); saved_free(&s); }
+int purple_beta(purple_t *p) { saved_t s = load(p); int b = s.beta; saved_free(&s); return b; }
+int purple_beta_allowed(purple_t *p) { saved_t s = load(p); int b = s.beta_allowed; saved_free(&s); return b; }
+
+static void urlenc(pp_buf *b, const char *name, const char *v) {
+    char *e = curl_easy_escape(NULL, v, 0);
+    if (b->len) pp_buf_add(b, "&", 1);
+    pp_buf_adds(b, name); pp_buf_add(b, "=", 1); pp_buf_adds(b, e ? e : "");
+    curl_free(e);
+}
+
+static const char *this_platform(void) {
+#if defined(__APPLE__)
+    return "mac";
+#elif defined(_WIN32)
+    return "windows";
+#else
+    return "linux";
+#endif
+}
+static const char *this_arch(void) {
+#if defined(__aarch64__) || defined(_M_ARM64)
+    return "arm64";
+#elif defined(__x86_64__) || defined(_M_X64)
+    return "x64";
+#elif defined(__i386__) || defined(_M_IX86)
+    return "x86";
+#else
+    return "";
+#endif
+}
+
+purple_update purple_check_for_updates(purple_t *p, int beta, const char *platform, const char *arch) {
+    purple_update u;
+    saved_t s = load(p);
+    pp_buf q = {0}, out = {0};
+    char *url;
+    long status;
+    pj *j;
+    double d;
+    memset(&u, 0, sizeof u);
+    u.beta_allowed = s.beta_allowed > 0;
+    copy(u.channel, sizeof u.channel, "stable");
+    if (!global_init_done) { curl_global_init(CURL_GLOBAL_DEFAULT); global_init_done = 1; }
+    urlenc(&q, "product_id", p->product_id);
+    urlenc(&q, "version", p->app_version);
+    urlenc(&q, "platform", platform ? platform : this_platform());
+    urlenc(&q, "arch", arch ? arch : this_arch());
+    urlenc(&q, "channel", (beta < 0 ? s.beta : beta) ? "beta" : "stable");
+    if (s.license_key) urlenc(&q, "license_key", s.license_key);
+    if (s.instance_id) urlenc(&q, "instance_id", s.instance_id);
+    url = (char *)malloc(strlen(p->api_base) + q.len + 20);
+    sprintf(url, "%s/v1/updates?%s", p->api_base, q.s);
+    status = http(p, "GET", url, NULL, &out);
+    free(url); pp_buf_free(&q);
+    if (!status) { copy(u.error, sizeof u.error, "Couldn't reach the update server."); pp_buf_free(&out); saved_free(&s); return u; }
+    j = pj_parse(out.s);
+    pp_buf_free(&out);
+    if (!j) { snprintf(u.error, sizeof u.error, "The update server answered with HTTP %ld.", status); saved_free(&s); return u; }
+    if (status != 200) { copy(u.error, sizeof u.error, pj_str(j, "error") ? pj_str(j, "error") : "The update check failed."); pj_free(j); saved_free(&s); return u; }
+    u.beta_allowed = pj_is_true(j, "beta_allowed");
+    if (s.beta_allowed != u.beta_allowed) { s.beta_allowed = u.beta_allowed; save(p, &s); }
+    copy(u.channel, sizeof u.channel, pj_str(j, "channel"));
+    u.available = pj_is_true(j, "update_available");
+    {
+        const pj *l = pj_get(j, "latest"), *f = pj_get(l, "file"), *b = pj_get(j, "blocked");
+        if (l && l->type == PJ_OBJECT) {
+            copy(u.version, sizeof u.version, pj_str(l, "version"));
+            copy(u.build, sizeof u.build, pj_str(l, "build"));
+            copy(u.released_at, sizeof u.released_at, pj_str(l, "released_at"));
+            copy(u.install, sizeof u.install, pj_str(l, "install"));
+            copy(u.page_url, sizeof u.page_url, pj_str(l, "page_url"));
+            u.critical = pj_is_true(l, "critical");
+            u.notes = dup_or_null(pj_str(l, "notes"));
+            u.notes_html = dup_or_null(pj_str(l, "notes_html"));
+        }
+        if (f && f->type == PJ_OBJECT) {
+            copy(u.url, sizeof u.url, pj_str(f, "url"));
+            copy(u.filename, sizeof u.filename, pj_str(f, "filename"));
+            copy(u.sha256, sizeof u.sha256, pj_str(f, "sha256"));
+            copy(u.ed_signature, sizeof u.ed_signature, pj_str(f, "ed_signature"));
+            if (pj_has_number(f, "size", &d)) u.size = (long long)d;
+        }
+        if (b && b->type == PJ_OBJECT) { copy(u.blocked_version, sizeof u.blocked_version, pj_str(b, "version")); copy(u.blocked_message, sizeof u.blocked_message, pj_str(b, "message")); }
+    }
+    pj_free(j); saved_free(&s);
+    return u;
+}
+
+void purple_update_free(purple_update *u) { if (!u) return; free(u->notes); free(u->notes_html); u->notes = u->notes_html = NULL; }
+
+typedef struct { FILE *f; pp_sha256 h; } dl_t;
+static size_t on_file(char *ptr, size_t size, size_t n, void *ud) {
+    dl_t *d = (dl_t *)ud;
+    pp_sha256_update(&d->h, ptr, size * n);
+    return fwrite(ptr, size, n, d->f) * size;
+}
+
+int purple_download_update(purple_t *p, const purple_update *u, const char *path, char *err, size_t err_len) {
+    CURL *c;
+    dl_t d;
+    long status = 0;
+    uint8_t h[32];
+    char got[65], ua[64];
+    CURLcode rc;
+    size_t i;
+    if (err && err_len) err[0] = 0;
+    if (!u || !u->url[0]) { if (err) copy(err, err_len, "This update has no file to download; open its page_url instead."); return 0; }
+    mkdirs(path);
+    d.f = fopen(path, "wb");
+    if (!d.f) { if (err) snprintf(err, err_len, "Can't write %s: %s", path, strerror(errno)); return 0; }
+    pp_sha256_init(&d.h);
+    if (!global_init_done) { curl_global_init(CURL_GLOBAL_DEFAULT); global_init_done = 1; }
+    c = curl_easy_init();
+    snprintf(ua, sizeof ua, "purple-c/%s", PURPLE_SDK_VERSION);
+    curl_easy_setopt(c, CURLOPT_URL, u->url);
+    curl_easy_setopt(c, CURLOPT_USERAGENT, ua);
+    curl_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 1L);
+    curl_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
+    curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, on_file);
+    curl_easy_setopt(c, CURLOPT_WRITEDATA, &d);
+    rc = curl_easy_perform(c);
+    if (rc == CURLE_OK) curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &status);
+    curl_easy_cleanup(c);
+    fclose(d.f);
+    (void)p;
+    if (rc != CURLE_OK || status < 200 || status >= 300) { remove(path); if (err) snprintf(err, err_len, "The download failed (%s).", rc != CURLE_OK ? curl_easy_strerror(rc) : "HTTP error"); return 0; }
+    pp_sha256_final(&d.h, h);
+    hex(h, 32, got);
+    for (i = 0; u->sha256[i]; i++) if ((u->sha256[i] | 0x20) != got[i]) break;
+    if (u->sha256[i] || got[i]) { remove(path); if (err) copy(err, err_len, "The downloaded file doesn't match its checksum, so it was deleted. Try again."); return 0; }
+    return 1;
+}

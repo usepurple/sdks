@@ -1,0 +1,77 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Subsystems/GameInstanceSubsystem.h"
+#include "TimerManager.h"
+#include "PurpleTypes.h"
+#include "PurpleSubsystem.generated.h"
+
+class FPurpleHandle;
+
+/**
+ * purple licensing for the game. Configure it once (in your game instance or first level), then Check at launch:
+ *
+ *     UPurpleSubsystem* Purple = GetGameInstance()->GetSubsystem<UPurpleSubsystem>();
+ *     Purple->Configure(TEXT("prod_..."), { TEXT("YOUR_PUBLIC_KEY") }, TEXT("2.4.0"));
+ *     Purple->Check(FOnPurpleChecked::CreateUObject(this, &AMyGameMode::OnLicense));
+ *
+ * Network calls run off the game thread; callbacks come back on the game thread. Floating keys check in on their own
+ * while the game runs and give their seat back when it quits. Blueprints: the purple nodes (Check License, Activate
+ * License, Start Trial, Release Seat) and the On License Changed event.
+ */
+UCLASS()
+class PURPLE_API UPurpleSubsystem : public UGameInstanceSubsystem
+{
+	GENERATED_BODY()
+
+public:
+	virtual void Deinitialize() override;
+
+	/** Set up purple. ProductId: the product's page in the dashboard. PublicKeys: Settings, Developers, Signing keys.
+	 *  ApiBase: leave empty for purple's own address, or your domain. Returns false (and logs why) if it can't start. */
+	UFUNCTION(BlueprintCallable, Category = "purple")
+	bool Configure(const FString& ProductId, const TArray<FString>& PublicKeys, const FString& AppVersion, const FString& ApiBase = TEXT(""));
+
+	UFUNCTION(BlueprintPure, Category = "purple")
+	bool IsConfigured() const;
+
+	/** Check with purple, or from the saved reply when purple can't be reached. At launch. */
+	void Check(FOnPurpleChecked Done);
+	/** Activate a key on this computer, when the player enters it. */
+	void Activate(const FString& LicenseKey, FOnPurpleChecked Done);
+	/** Start the free trial on this computer, or pick up the one it already has. */
+	void StartTrial(FOnPurpleChecked Done);
+	/** Floating keys: give this copy's seat back now, keeping the key. The next Check takes one again. */
+	void Release(FOnPurpleDone Done);
+	/** Free this computer's seat and forget the key. */
+	void Deactivate(FOnPurpleDone Done);
+
+	/** Decide from the saved reply only, without the network (instant). */
+	UFUNCTION(BlueprintCallable, Category = "purple")
+	FPurpleState Status();
+
+	/** The latest answer from any call. */
+	UFUNCTION(BlueprintPure, Category = "purple")
+	FPurpleState GetLastState() const { return LastState; }
+
+	/** This computer's fingerprint, the same in every purple SDK. */
+	UFUNCTION(BlueprintPure, Category = "purple")
+	FString DeviceId() const;
+
+	DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnPurpleStateChanged, const FPurpleState&, State);
+	/** Whenever an answer says something different about whether the game is licensed, including automatic check-ins
+	 *  of floating keys (the seat was lost, or taken back). */
+	UPROPERTY(BlueprintAssignable, Category = "purple")
+	FOnPurpleStateChanged OnLicenseChanged;
+
+private:
+	TSharedPtr<FPurpleHandle, ESPMode::ThreadSafe> Handle;
+	FPurpleState LastState;
+	bool bHaveState = false;
+	FTimerHandle Heartbeat;
+
+	void RunState(TFunction<FPurpleState(FPurpleHandle&)> Work, FOnPurpleChecked Done);
+	void RunDone(TFunction<bool(FPurpleHandle&, FString&)> Work, FOnPurpleDone Done);
+	void Received(const FPurpleState& State);
+	FPurpleState NotConfigured() const;
+};

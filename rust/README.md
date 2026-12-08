@@ -1,0 +1,52 @@
+# usepurple
+
+purple licensing for Rust apps, Tauri apps and command-line tools: activate license keys, check them offline with
+replies signed by your workspace's Ed25519 key, run free trials, share floating seats, activate computers that never go
+online, and find updates. Pure Rust (rustls for HTTPS, ed25519-dalek for signatures), and it behaves exactly like every
+other purple SDK.
+
+```sh
+cargo add usepurple                     # blocking calls
+cargo add usepurple --features tokio    # plus async versions for Tokio and Tauri
+```
+
+```rust
+use usepurple::{Config, Purple};
+
+let purple = Purple::new(Config::new("prod_...", ["YOUR_PUBLIC_KEY"], "2.4.0"))?;  // Settings, Developers, Signing keys
+let state = purple.check();                    // at launch: online if possible, the saved reply if not
+if !state.valid { show_license_window(&state.reason, &state.message); }
+
+// When the person enters a key:
+let state = purple.activate(&key);
+if state.error_code.as_deref() == Some("activation_limit") { /* every device is in use */ }
+
+// Updates:
+let check = purple.check_for_updates(None, None, None);
+if let Some(update) = check.update.filter(|_| check.available) {
+    purple.download_update(&update, "/tmp/update.zip", |got, total| println!("{got}/{total}"))?;
+}
+```
+
+Every call returns a `LicenseState`: `valid`, `reason` (`Reason::NoLicense`, `Reason::OfflineTooLong`...; `reason.as_str()`
+gives the name every SDK uses), purple's `message` to show, `offline`, the signed `license`, `valid_until` and
+`error_code`. Nothing errors for an ordinary "no" (a wrong key, no network, an expired license); `Purple::new` errors
+only for a config it can't use.
+
+- Calls block, so run them off your UI thread. With the `tokio` feature, `check_async`, `activate_async` and the rest
+  run on Tokio's blocking pool. In a Tauri app, call them from a command and return the state to the window.
+- `Purple` is cheap to clone and safe to share between threads.
+- The key and the last signed reply are saved in the user's app-data folder (`~/Library/Application Support/purple/`,
+  `%APPDATA%\purple\`, `$XDG_CONFIG_HOME/purple/`). Change it with `Config::store_path` or your own `Store`.
+- Floating keys: call `check()` every `license.heartbeat_seconds` while the app runs, and `release()` when it quits.
+- Offline activation: `offline_request()` gives the request file's text; `import_license_file(text)` opens the license
+  file from the customer page.
+
+## Test
+
+```sh
+cargo test                                          # the shared vectors in ../testdata
+PURPLE_FIXTURE=fixture.json cargo test --all-features   # plus the live tests against a local purple
+```
+
+See `../README.md` for how every purple SDK behaves. MIT License. Copyright (c) 2026 Fuse Labs.

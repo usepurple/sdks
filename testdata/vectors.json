@@ -1,0 +1,40 @@
+{
+  "note": "Shared test vectors for every purple SDK. Ed25519 over the payload string; keys are base64 raw 32 bytes; signatures base64url.",
+  "device": {
+    "product_id": "prod_test",
+    "machine_id": "  ABC-123\n",
+    "expected": "bc1a08756aeb0826193b0238d0bd81f95fb6f6f5bf393c2f9eba63c4b63c0f49"
+  },
+  "signature": {
+    "public_key": "/yV+YjtUvzXrCv0b9Q7khzAS6CE0q+4QPpwuWRWT+VA=",
+    "other_public_key": "Vmj8YP//FVNs/GWWjzZeJqt4JJcQpCemblETWwbbH58=",
+    "payload": "eyJsaWNlbnNlX2lkIjoibGljX3Rlc3QiLCJwcm9kdWN0X2lkIjoicHJvZF90ZXN0IiwidGllcl9pZCI6InRpZXJfdGVzdCIsInRpZXIiOiJTdGFuZGFyZCIsInN0YXR1cyI6ImFjdGl2ZSIsInZhbGlkIjp0cnVlLCJpbnN0YW5jZV9pZCI6Imluc3QtMSIsImRldmljZSI6ImJjMWEwODc1NmFlYjA4MjYxOTNiMDIzOGQwYmQ4MWY5NWZiNmY2ZjViZjM5M2MyZjllYmE2M2M0YjYzYzBmNDkiLCJhY3RpdmF0aW9uX2xpbWl0IjoyLCJhY3RpdmF0aW9uX3VzYWdlIjoxLCJyZWdpc3RlcmVkIjpmYWxzZSwicmVnaXN0cmF0aW9uX3JlcXVpcmVkIjpmYWxzZSwiZXhwaXJlc19hdCI6bnVsbCwic3Vic2NyaXB0aW9uX3N0YXR1cyI6bnVsbCwicGFpZF90aHJvdWdoIjpudWxsLCJ2ZXJzaW9uX21ham9yIjpudWxsLCJrZWVwX3ZlcnNpb25zX3JlbGVhc2VkX2JlZm9yZSI6bnVsbCwibGF1bmNoX2xpbWl0IjpudWxsLCJsYXVuY2hlc191c2VkIjowLCJsYXVuY2hlc19sZWZ0IjpudWxsLCJjaGVja2VkX2F0IjoiMjAyNi0xMi0wMVQxMjowMDowMC4wMDBaIiwidmFsaWRfdW50aWwiOiIyMDI2LTEyLTE1VDEyOjAwOjAwLjAwMFoiLCJ0ZXN0X21vZGUiOmZhbHNlfQ",
+    "signature": "7hVSd5CJdQNUSITxOjnjIdPLBDl6FVbdhx_e0TGXujgCxw44MceFOhxbyDtGbOdk1f-Xdk3u9qsMHjn0jYe_BA",
+    "tampered_payload": "eyJsaWNlbnNlX2lkIjoibGljX3Rlc3QiLCJwcm9kdWN0X2lkIjoicHJvZF90ZXN0IiwidGllcl9pZCI6InRpZXJfdGVzdCIsInRpZXIiOiJTdGFuZGFyZCIsInN0YXR1cyI6ImFjdGl2ZSIsInZhbGlkIjp0cnVlLCJpbnN0YW5jZV9pZCI6Imluc3QtMSIsImRldmljZSI6ImJjMWEwODc1NmFlYjA4MjYxOTNiMDIzOGQwYmQ4MWY5NWZiNmY2ZjViZjM5M2MyZjllYmE2M2M0YjYzYzBmNDkiLCJhY3RpdmF0aW9uX2xpbWl0IjoyLCJhY3RpdmF0aW9uX3VzYWdlIjoxLCJyZWdpc3RlcmVkIjpmYWxzZSwicmVnaXN0cmF0aW9uX3JlcXVpcmVkIjpmYWxzZSwiZXhwaXJlc19hdCI6bnVsbCwic3Vic2NyaXB0aW9uX3N0YXR1cyI6bnVsbCwicGFpZF90aHJvdWdoIjpudWxsLCJ2ZXJzaW9uX21ham9yIjpudWxsLCJrZWVwX3ZlcnNpb25zX3JlbGVhc2VkX2JlZm9yZSI6bnVsbCwibGF1bmNoX2xpbWl0IjpudWxsLCJsYXVuY2hlc191c2VkIjowLCJsYXVuY2hlc19sZWZ0IjpudWxsLCJjaGVja2VkX2F0IjoiMjAyNi0xMi0wMVQxMjowMDowMC4wMDBaIiwidmFsaWRfdW50aWwiOiIyMDI2LTEyLTE1VDEyOjAwOjAwLjAwMFoiLCJ0ZXN0X21vZGUiOmZhbHNlAQ"
+  },
+  "license": {
+    "license_id": "lic_test",
+    "product_id": "prod_test",
+    "tier_id": "tier_test",
+    "tier": "Standard",
+    "status": "active",
+    "valid": true,
+    "instance_id": "inst-1",
+    "device": "bc1a08756aeb0826193b0238d0bd81f95fb6f6f5bf393c2f9eba63c4b63c0f49",
+    "activation_limit": 2,
+    "activation_usage": 1,
+    "registered": false,
+    "registration_required": false,
+    "expires_at": null,
+    "subscription_status": null,
+    "paid_through": null,
+    "version_major": null,
+    "keep_versions_released_before": null,
+    "launch_limit": null,
+    "launches_used": 0,
+    "launches_left": null,
+    "checked_at": "2026-12-01T12:00:00.000Z",
+    "valid_until": "2026-12-15T12:00:00.000Z",
+    "test_mode": false
+  }
+}

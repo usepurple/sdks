@@ -1,0 +1,33 @@
+# Purple (Swift)
+
+purple licensing and updates for Mac apps (macOS 12+). Swift Package; uses only Apple frameworks (CryptoKit, Security,
+IOKit). The license key is kept in the Keychain.
+
+In Xcode: File, Add Package Dependencies, and enter `https://github.com/usepurple/sdks`. In a `Package.swift`:
+`.package(url: "https://github.com/usepurple/sdks", from: "1.0.0")`, then the `Purple` product.
+
+```swift
+import Purple
+
+let purple = try Purple(productId: "prod_...", publicKeys: ["YOUR_PUBLIC_KEY"],   // Settings, Developers, Signing keys
+                        appVersion: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0")
+
+let state = await purple.check()                // at launch: online, or the signed saved reply
+if !state.valid { showLicenseWindow(state.reason, state.message) }
+
+let result = await purple.activate(keyField.stringValue)   // when the person enters their key
+```
+
+## Sparkle
+
+```swift
+extension AppDelegate: SPUUpdaterDelegate {
+    func feedURLString(for updater: SPUUpdater) -> String? { purple.sparkleFeedURL.absoluteString }
+    func allowedChannels(for updater: SPUUpdater) -> Set<String> { purple.sparkleAllowedChannels }
+}
+// Beta checkbox: purple.beta = sender.state == .on; updaterController.updater.checkForUpdates()
+// Hide it when (await purple.checkForUpdates()).betaAllowed is false.
+```
+
+Tests: `swift test` (the shared vectors), or `PURPLE_FIXTURE=fixture.json swift test` against a local purple.
+See `../README.md` for how every purple SDK behaves.

@@ -1,0 +1,64 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Kismet/BlueprintAsyncActionBase.h"
+#include "PurpleTypes.h"
+#include "PurpleAsyncActions.generated.h"
+
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FPurpleStatePin, const FPurpleState&, State);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FPurpleDonePin, bool, bOk, const FString&, Message);
+
+/** Blueprint nodes for Check, Activate and Start Trial: they run off the game thread and fire Done with the answer. */
+UCLASS()
+class PURPLE_API UPurpleStateAction : public UBlueprintAsyncActionBase
+{
+	GENERATED_BODY()
+
+public:
+	UPROPERTY(BlueprintAssignable)
+	FPurpleStatePin Done;
+
+	/** Check the license with purple, or from the saved reply when purple can't be reached. */
+	UFUNCTION(BlueprintCallable, Category = "purple", meta = (BlueprintInternalUseOnly = "true", WorldContext = "WorldContextObject", DisplayName = "Check License"))
+	static UPurpleStateAction* CheckLicense(UObject* WorldContextObject);
+
+	/** Activate a key on this computer. */
+	UFUNCTION(BlueprintCallable, Category = "purple", meta = (BlueprintInternalUseOnly = "true", WorldContext = "WorldContextObject", DisplayName = "Activate License"))
+	static UPurpleStateAction* ActivateLicense(UObject* WorldContextObject, const FString& LicenseKey);
+
+	/** Start the free trial on this computer, or pick up the one it already has. */
+	UFUNCTION(BlueprintCallable, Category = "purple", meta = (BlueprintInternalUseOnly = "true", WorldContext = "WorldContextObject", DisplayName = "Start Trial"))
+	static UPurpleStateAction* StartTrial(UObject* WorldContextObject);
+
+	virtual void Activate() override;
+
+private:
+	TWeakObjectPtr<UObject> World;
+	FString Key;
+	uint8 Kind = 0;
+};
+
+/** Blueprint nodes for Release Seat and Deactivate License. */
+UCLASS()
+class PURPLE_API UPurpleDoneAction : public UBlueprintAsyncActionBase
+{
+	GENERATED_BODY()
+
+public:
+	UPROPERTY(BlueprintAssignable)
+	FPurpleDonePin Done;
+
+	/** Floating keys: give this copy's seat back now, keeping the key. */
+	UFUNCTION(BlueprintCallable, Category = "purple", meta = (BlueprintInternalUseOnly = "true", WorldContext = "WorldContextObject", DisplayName = "Release Seat"))
+	static UPurpleDoneAction* ReleaseSeat(UObject* WorldContextObject);
+
+	/** Free this computer's seat and forget the key. */
+	UFUNCTION(BlueprintCallable, Category = "purple", meta = (BlueprintInternalUseOnly = "true", WorldContext = "WorldContextObject", DisplayName = "Deactivate License"))
+	static UPurpleDoneAction* DeactivateLicense(UObject* WorldContextObject);
+
+	virtual void Activate() override;
+
+private:
+	TWeakObjectPtr<UObject> World;
+	bool bRelease = true;
+};

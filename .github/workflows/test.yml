@@ -1,0 +1,143 @@
+name: Tests
+
+# Every SDK, on every push: the shared vectors in testdata/, each SDK's own tests, and packaging. Linux for most;
+# Swift, C and C++ also on a Mac.
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  node:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with: { node-version: 22 }
+      - working-directory: node
+        run: npm install --no-save typescript@5 @types/node@22 && npm test
+
+  c:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: sudo apt-get update -q && sudo apt-get install -y -q libcurl4-openssl-dev
+      - working-directory: c
+        run: make test
+
+  cpp:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: sudo apt-get update -q && sudo apt-get install -y -q libcurl4-openssl-dev clang
+      - name: Build and test (GCC and Clang, C++17, pedantic)
+        working-directory: cpp
+        run: |
+          for cxx in g++ clang++; do
+            cmake -S . -B build-$cxx -DCMAKE_CXX_COMPILER=$cxx -DCMAKE_CXX_FLAGS="-Wall -Wextra -pedantic-errors -Werror"
+            cmake --build build-$cxx
+            ./build-$cxx/purple_cpp_test ../testdata
+          done
+      - name: Install, then use it with find_package
+        working-directory: cpp
+        run: |
+          cmake --install build-g++ --prefix "$RUNNER_TEMP/purple"
+          mkdir -p "$RUNNER_TEMP/app" && cd "$RUNNER_TEMP/app"
+          printf 'cmake_minimum_required(VERSION 3.16)\nproject(app CXX)\nfind_package(purple CONFIG REQUIRED)\nadd_executable(app main.cpp)\nset_target_properties(app PROPERTIES CXX_STANDARD 17)\ntarget_link_libraries(app PRIVATE purple::purple)\n' > CMakeLists.txt
+          printf '#include <purple/purple.hpp>\nint main() { purple::Config c; c.product_id = "prod_x"; c.public_keys = { "k" }; c.app_version = "1.0.0"; c.store_path = "s.json"; purple::Client client(c); return client.status().valid ? 1 : 0; }\n' > main.cpp
+          cmake -S . -B b -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/purple" && cmake --build b && ./b/app
+      - name: Conan package
+        working-directory: cpp
+        run: pip install -q "conan>=2" && conan profile detect && conan create . --build=missing
+
+  rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup update stable && rustup default stable && rustup component add clippy
+      - working-directory: rust
+        run: |
+          cargo clippy --all-features --all-targets -- -D warnings
+          cargo test --all-features
+          cargo package --allow-dirty --no-verify
+
+  python:
+    runs-on: ubuntu-latest
+    # The official Python images, so the oldest supported version runs whatever Ubuntu the runners use.
+    container: python:${{ matrix.python }}-slim
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.9", "3.13"]
+    steps:
+      - uses: actions/checkout@v5
+      - working-directory: python
+        run: |
+          python -m unittest discover -s tests
+          pip install -q "cryptography>=41" build mypy
+          python -m unittest discover -s tests
+          python -m mypy src
+          python -m build
+
+  dotnet:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-dotnet@v5
+        with: { dotnet-version: "8.0.x" }
+      - working-directory: dotnet/src/Purple
+        run: dotnet build -c Release
+      - working-directory: dotnet/tests/Purple.Tests
+        run: dotnet run -- ../../../testdata
+
+  unity:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with: { node-version: 22 }
+      - uses: actions/setup-dotnet@v5
+        with: { dotnet-version: "8.0.x" }
+      - name: Compiles as C# 9 (Unity 2021.3), with the sample
+        working-directory: unity
+        run: |
+          CSC=$(ls "$DOTNET_ROOT"/sdk/*/Roslyn/bincore/csc.dll | head -1)
+          REF=$(ls -d "$DOTNET_ROOT"/packs/Microsoft.NETCore.App.Ref/8.*/ref/net8.0 | head -1)
+          dotnet "$CSC" -nologo -langversion:9 -warnaserror- -target:library -out:"$RUNNER_TEMP/purple-unity.dll" \
+            $(for f in "$REF"/*.dll; do printf -- '-r:%s ' "$f"; done) Runtime/*.cs Samples~/LicenseCheck/*.cs Tests~/UnityEngineStub.cs
+
+  unreal:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with: { node-version: 22 }
+      - run: sudo apt-get update -q && sudo apt-get install -y -q libcurl4-openssl-dev clang
+      - name: The plugin's C wrappers build as plain C and pass the C tests
+        run: |
+          cd unreal/Purple/Source/Purple/Private
+          for f in PurpleC_*.c; do clang -c -x c -Wall -Werror -I purple_c/include "$f" -o "$RUNNER_TEMP/$f.o"; done
+          cd "$GITHUB_WORKSPACE/c"
+          cc -std=c99 -D_POSIX_C_SOURCE=200809L -D_DEFAULT_SOURCE -Iinclude test/test_purple.c "$RUNNER_TEMP"/PurpleC_*.o -lcurl -o "$RUNNER_TEMP/t"
+          "$RUNNER_TEMP/t" ../testdata
+
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - name: Swift
+        working-directory: swift
+        run: swift test
+      - name: C
+        working-directory: c
+        run: make test
+      - name: C++
+        working-directory: cpp
+        run: |
+          cmake -S . -B build -DCMAKE_CXX_FLAGS="-Wall -Wextra -pedantic-errors -Werror"
+          cmake --build build
+          ./build/purple_cpp_test ../testdata
