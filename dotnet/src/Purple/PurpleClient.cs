@@ -13,7 +13,7 @@ using System.Threading.Tasks;
 namespace UsePurple
 {
     /// <summary>Why a license isn't valid. The same reasons as every purple SDK.</summary>
-    public enum LicenseReason { None, NoLicense, NotActivated, Expired, Disabled, WrongProduct, WrongDevice, OfflineTooLong, ClockChanged, BadSignature, Server, NoSeats, WrongVersion, NoLaunches, ActivationLimit }
+    public enum LicenseReason { None, NoLicense, NotActivated, Expired, Disabled, WrongProduct, WrongDevice, OfflineTooLong, ClockChanged, BadSignature, Server, NoSeats, WrongVersion, NoLaunches, ActivationLimit, Tampered }
 
     /// <summary>What purple signed about a license.</summary>
     public sealed class SignedLicense
@@ -170,6 +170,8 @@ namespace UsePurple
         public string? Proxy { get; set; }
         /// <summary>Business deployment: use a key IT set for this app (see <see cref="PurpleClient.ManagedLicenseKey"/>). Default true.</summary>
         public bool ManagedKey { get; set; } = true;
+        /// <summary>Tamper checks: send whether this app's code signature is intact, and who signed it, with each activation and check. Default true.</summary>
+        public bool IntegrityCheck { get; set; } = true;
         /// <summary>Windows: IT sets the key at HKLM\SOFTWARE\Policies\&lt;Vendor&gt;\&lt;AppName&gt;, value LicenseKey.</summary>
         public string? Vendor { get; set; }
         public string? AppName { get; set; }
@@ -227,6 +229,66 @@ namespace UsePurple
 
         // ---------------------------------------------------------------------------------------------------------
         // Signatures and the device
+
+        static string? integrityMemo;
+        static bool integrityDone;
+
+        static string RunTool(string file, string args)
+        {
+            try
+            {
+                var psi = new ProcessStartInfo(file, args) { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true };
+                using (var p = Process.Start(psi)!)
+                {
+                    var outText = p.StandardOutput.ReadToEnd() + p.StandardError.ReadToEnd();
+                    p.WaitForExit(30000);
+                    return p.ExitCode + "\n" + outText;
+                }
+            }
+            catch { return ""; }
+        }
+
+        /// <summary>
+        /// Tamper checks: this app's own code signature as one short JSON string, worked out once per run.
+        /// {"os","signed","signer","sha256"}; signed is null when it can't be told (Linux, or the system tool is missing).
+        /// </summary>
+        public static string? IntegrityReport()
+        {
+            if (integrityDone) return integrityMemo;
+            string? path = null;
+            try { path = Process.GetCurrentProcess().MainModule?.FileName; } catch { }
+            bool? signed = null; string? signer = null; string? sha = null;
+            var mac = RuntimeInformation.IsOSPlatform(OSPlatform.OSX);
+            var win = RuntimeInformation.IsOSPlatform(OSPlatform.Windows);
+            if (path != null)
+            {
+                if (mac)
+                {
+                    var i = path.IndexOf(".app/", StringComparison.Ordinal);
+                    var target = i >= 0 ? path.Substring(0, i + 4) : path;
+                    var v = RunTool("/usr/bin/codesign", "--verify --strict \"" + target + "\"");
+                    signed = v.StartsWith("0\n") ? true : v.StartsWith("1\n") || v.StartsWith("3\n") ? false : (bool?)null;
+                    if (signed == true)
+                        foreach (var line in RunTool("/usr/bin/codesign", "-dv --verbose=2 \"" + target + "\"").Split('\n'))
+                            if (line.StartsWith("TeamIdentifier=", StringComparison.Ordinal)) { var t = line.Substring(15).Trim(); signer = t == "not set" || t.Length == 0 ? null : t; }
+                }
+                else if (win)
+                {
+                    var q = path.Replace("'", "''");
+                    var r = RunTool("powershell.exe", "-NoProfile -NonInteractive -Command \"$s = Get-AuthenticodeSignature -LiteralPath '" + q + "'; Write-Output $s.Status; Write-Output $s.SignerCertificate.Subject\"").Split('\n');
+                    var status = r.Length > 1 ? r[1].Trim() : "";
+                    signed = status == "Valid" || status == "NotTrusted" ? true : status == "NotSigned" || status == "HashMismatch" ? false : (bool?)null;
+                    if (signed == true && r.Length > 2)
+                        foreach (var part in r[2].Split(','))
+                            if (part.Trim().StartsWith("CN=", StringComparison.Ordinal)) { signer = part.Trim().Substring(3).Trim('"').Trim(); break; }
+                }
+                try { using (var f = File.OpenRead(path)) using (var h = SHA256.Create()) sha = BitConverter.ToString(h.ComputeHash(f)).Replace("-", "").ToLowerInvariant(); } catch { }
+            }
+            var os = mac ? "darwin" : win ? "win32" : "linux";
+            integrityMemo = "{\"v\":1,\"os\":" + Json.Quote(os) + ",\"signed\":" + (signed == null ? "null" : signed.Value ? "true" : "false") + ",\"signer\":" + Json.Quote(signer) + ",\"sha256\":" + Json.Quote(sha) + "}";
+            integrityDone = true;
+            return integrityMemo;
+        }
 
         /// <summary>This copy's secret, made once and kept with the saved state.</summary>
         string DeviceSecret()
@@ -439,6 +501,7 @@ namespace UsePurple
             "no_launches" => LicenseReason.NoLaunches,
             "activation_limit" => LicenseReason.ActivationLimit,
             "no_seats" => LicenseReason.NoSeats,
+            "tampered" => LicenseReason.Tampered,
             _ => fallback,
         };
 
@@ -571,6 +634,7 @@ namespace UsePurple
             }
             else sb.Append(",\"instance_id\":").Append(Json.Quote(s.InstanceId ?? ""));
             if (kind != "deactivate") sb.Append(",\"device_secret\":").Append(Json.Quote(DeviceSecret()));
+            if (kind != "deactivate" && o.IntegrityCheck && IntegrityReport() is string rep) sb.Append(",\"integrity\":").Append(Json.Quote(rep));
             sb.Append('}');
             try
             {

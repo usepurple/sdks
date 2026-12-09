@@ -46,6 +46,7 @@ typedef struct {
     const char *app_name;
     const char *bundle_id;           /* Mac: whose managed preferences can set LicenseKey; default the app's own */
     int managed_key_off;             /* 1: don't read a key set by IT */
+    int integrity_check_off;         /* 1: don't send the tamper-check report (code signature) with activations and checks */
     const char *proxy;               /* NULL: HTTPS_PROXY/NO_PROXY, then the computer's setting (Windows, Mac);
                                         "none": always direct; or a proxy like "http://proxy.corp:3128" */
 } purple_config;
@@ -65,7 +66,8 @@ typedef enum {
     PURPLE_NO_SEATS,                 /* floating key: every seat is in use right now; purple_check tries again */
     PURPLE_WRONG_VERSION,            /* the key is for other major versions of the app */
     PURPLE_NO_LAUNCHES,              /* a launch-limited key has none left */
-    PURPLE_ACTIVATION_LIMIT          /* every device this key allows is already activated */
+    PURPLE_ACTIVATION_LIMIT,         /* every device this key allows is already activated */
+    PURPLE_TAMPERED                  /* this copy of the app was modified (broken code signature, or someone else signed it) */
 } purple_reason;
 
 typedef struct {
@@ -162,6 +164,9 @@ const char *purple_device_id(purple_t *p);
  * purple_protected_values writes all of them as one JSON object, the same way. */
 long purple_protected_value(purple_t *p, const char *name, char *out, size_t cap);
 long purple_protected_values(purple_t *p, char *out, size_t cap);
+/* Tamper checks: this app's own code signature as one short JSON string, worked out once per run:
+ * {"v":1,"os","signed","signer","sha256"}. signed is null when it can't be told (Linux, or the system tool is missing). */
+const char *purple_integrity_report(void);
 /* The low-level opener (ChaCha20-Poly1305, key = device secret, associated data = instance ID). -1 if it doesn't open. */
 long purple_open_sealed(const char *device_secret, const char *instance_id, const char *nonce_b64url, const char *data_b64url, char *out, size_t cap);
 

@@ -10,7 +10,7 @@
  * network, an expired license). See ../README.md for how all the purple SDKs behave.
  */
 import { createDecipheriv, createHash, createPublicKey, randomBytes, verify as edVerify } from "node:crypto";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync, createWriteStream, rmSync } from "node:fs";
 import { hostname, homedir, platform as osPlatform, arch as osArch, release as osRelease } from "node:os";
 import { dirname, join } from "node:path";
@@ -23,18 +23,18 @@ const DEFAULT_API = "https://api.usepurple.dev";
 const DAY = 86_400_000;
 
 export type Reason = "no_license" | "not_activated" | "expired" | "disabled" | "wrong_product" | "wrong_device" | "offline_too_long" | "clock_changed" | "bad_signature" | "no_seats"
-  | "wrong_version" | "no_launches" | "activation_limit" | "server";
+  | "wrong_version" | "no_launches" | "activation_limit" | "tampered" | "server";
 
 /** purple's stable reason for refusing a request. The `message` text is for people and may change; these don't. */
 export type ErrorCode = "invalid_request" | "rate_limited" | "key_not_found" | "instance_not_found" | "disabled" | "expired" | "wrong_version"
-  | "no_launches" | "activation_limit" | "no_seats" | "registration_required" | "unavailable";
+  | "no_launches" | "activation_limit" | "no_seats" | "registration_required" | "unavailable" | "tampered";
 
 /** The Reason for a refusal purple explained with an error code. */
 function reasonFor(code: unknown, fallback: Reason): Reason {
   switch (code) {
     case "key_not_found": return "no_license";
     case "instance_not_found": return "not_activated";
-    case "disabled": case "expired": case "wrong_version": case "no_launches": case "activation_limit": case "no_seats": return code;
+    case "disabled": case "expired": case "wrong_version": case "no_launches": case "activation_limit": case "no_seats": case "tampered": return code;
     default: return fallback;
   }
 }
@@ -182,6 +182,11 @@ export interface PurpleOptions {
    * variable and the <productId>.license-key file always work.
    */
   managedKey?: boolean;
+  /**
+   * Tamper checks: with each activation and check, tell purple whether this app's code signature is intact and who
+   * signed it (macOS code signing, Windows Authenticode), with the SHA-256 of the app's file. Default true.
+   */
+  integrityCheck?: boolean;
   /** Mac: the app's bundle ID, whose managed preferences (a configuration profile) can set LicenseKey. */
   bundleId?: string;
   /** Windows: the policy folders, HKLM\SOFTWARE\Policies\<vendor>\<appName>, whose LicenseKey value IT can set. */
@@ -242,6 +247,45 @@ export function verifySignature(payload: string, signature: string, publicKeys: 
     } catch { /* try the next key */ }
   }
   return false;
+}
+
+let integrityMemo: string | null | undefined;
+
+/**
+ * Tamper checks: this app's own code signature, as one short JSON string (worked out once per run).
+ * {"os","signed","signer","sha256"}: signed is null when it can't be told (Linux, or the system tool is missing).
+ */
+export function integrityReport(exePath: string = process.execPath): string | null {
+  if (integrityMemo !== undefined && exePath === process.execPath) return integrityMemo;
+  let signed: boolean | null = null, signer: string | null = null, sha256: string | null = null;
+  const os = osPlatform();
+  try {
+    if (os === "darwin") {
+      // The whole .app when there is one (its resources are sealed too), otherwise the file itself.
+      const target = exePath.match(/^(.*?\.app)\//)?.[1] ?? exePath;
+      const v = spawnSync("/usr/bin/codesign", ["--verify", "--strict", target], { timeout: 30000, encoding: "utf8" });
+      signed = v.status === 0 ? true : v.status === 1 || v.status === 3 ? false : null;
+      if (signed) {
+        const d = spawnSync("/usr/bin/codesign", ["-dv", "--verbose=2", target], { timeout: 30000, encoding: "utf8" });
+        const team = /^TeamIdentifier=(.+)$/m.exec(`${d.stderr ?? ""}${d.stdout ?? ""}`)?.[1]?.trim();
+        signer = team && team !== "not set" ? team : null;
+      }
+    } else if (os === "win32") {
+      const q = exePath.replace(/'/g, "''");
+      const r = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", `$s = Get-AuthenticodeSignature -LiteralPath '${q}'; Write-Output $s.Status; Write-Output $s.SignerCertificate.Subject`], { timeout: 30000, encoding: "utf8", windowsHide: true });
+      const [status, subject] = (r.stdout ?? "").split(/\r?\n/).map((x) => x.trim());
+      signed = status === "Valid" || status === "NotTrusted" ? true : status === "NotSigned" || status === "HashMismatch" ? false : null;
+      signer = signed && subject ? (/CN=("[^"]+"|[^,]+)/.exec(subject)?.[1]?.replace(/^"|"$/g, "").trim() ?? null) : null;
+    }
+  } catch { signed = null; signer = null; }
+  try {
+    const h = createHash("sha256");
+    h.update(readFileSync(exePath));
+    sha256 = h.digest("hex");
+  } catch { /* unreadable: no hash */ }
+  const out = JSON.stringify({ v: 1, os, signed, signer, sha256 });
+  if (exePath === process.execPath) integrityMemo = out;
+  return out;
 }
 
 /** Opens protected content: ChaCha20-Poly1305 with the copy's secret, bound to its instance ID. */
@@ -409,6 +453,7 @@ export class Purple {
     if (kind === "activate") { body.instance_name = this.options.deviceName; body.fingerprint = this.deviceId(); }
     else body.instance_id = s.instance_id ?? "";
     if (kind !== "deactivate") body.device_secret = this.deviceSecret(s);
+    if (kind !== "deactivate" && this.options.integrityCheck !== false) { const r = integrityReport(); if (r) body.integrity = r; }
     try { return { ...(await this.post(`/v1/licenses/${kind}`, body)) }; }
     catch { return { unreachable: true }; }
   }

@@ -39,7 +39,7 @@ __version__ = "1.0.0"
 __all__ = [
     "Purple", "LicenseState", "License", "Reason", "Outcome", "Update", "UpdateFile", "UpdateCheck",
     "Store", "FileStore", "MemoryStore", "verify_signature", "decode_payload", "device_id_for", "raw_machine_id",
-    "managed_license_key", "open_sealed",
+    "managed_license_key", "open_sealed", "integrity_report",
 ]
 
 DEFAULT_API = "https://api.usepurple.dev"
@@ -63,6 +63,7 @@ class Reason(str, Enum):
     WRONG_VERSION = "wrong_version"
     NO_LAUNCHES = "no_launches"
     ACTIVATION_LIMIT = "activation_limit"
+    TAMPERED = "tampered"
     SERVER = "server"
 
     def __str__(self) -> str:
@@ -73,6 +74,7 @@ _FROM_CODE = {
     "key_not_found": Reason.NO_LICENSE, "instance_not_found": Reason.NOT_ACTIVATED, "disabled": Reason.DISABLED,
     "expired": Reason.EXPIRED, "wrong_version": Reason.WRONG_VERSION, "no_launches": Reason.NO_LAUNCHES,
     "activation_limit": Reason.ACTIVATION_LIMIT, "no_seats": Reason.NO_SEATS,
+    "tampered": Reason.TAMPERED,
 }
 
 
@@ -389,6 +391,53 @@ def _format_time(ms: int) -> str:
 
 # --------------------------------------------------------------------------------------------------------------------
 
+_INTEGRITY: Dict[str, str] = {}
+
+
+def integrity_report(exe: Optional[str] = None) -> Optional[str]:
+    """Tamper checks: this app's own code signature as one short JSON string, worked out once per run.
+    {"os","signed","signer","sha256"}; signed is None when it can't be told (Linux, or the system tool is missing)."""
+    path = exe or (sys.executable if getattr(sys, "frozen", False) else os.path.abspath(sys.argv[0] or sys.executable))
+    if path in _INTEGRITY:
+        return _INTEGRITY[path]
+    signed: Optional[bool] = None
+    signer: Optional[str] = None
+    digest: Optional[str] = None
+    try:
+        if sys.platform == "darwin":
+            m = re.match(r"^(.*?\.app)/", path)
+            target = m.group(1) if m else path
+            v = subprocess.run(["/usr/bin/codesign", "--verify", "--strict", target], capture_output=True, text=True, timeout=30)
+            signed = True if v.returncode == 0 else False if v.returncode in (1, 3) else None
+            if signed:
+                d = subprocess.run(["/usr/bin/codesign", "-dv", "--verbose=2", target], capture_output=True, text=True, timeout=30)
+                t = re.search(r"^TeamIdentifier=(.+)$", d.stderr + d.stdout, re.M)
+                signer = t.group(1).strip() if t and t.group(1).strip() != "not set" else None
+        elif sys.platform == "win32":
+            q = path.replace("'", "''")
+            r = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                                f"$s = Get-AuthenticodeSignature -LiteralPath '{q}'; Write-Output $s.Status; Write-Output $s.SignerCertificate.Subject"],
+                               capture_output=True, text=True, timeout=30, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            lines = [x.strip() for x in r.stdout.splitlines()] + ["", ""]
+            signed = True if lines[0] in ("Valid", "NotTrusted") else False if lines[0] in ("NotSigned", "HashMismatch") else None
+            cn = re.search(r'CN=("[^"]+"|[^,]+)', lines[1]) if signed else None
+            signer = cn.group(1).strip('"').strip() if cn else None
+    except (OSError, subprocess.SubprocessError):
+        signed, signer = None, None
+    try:
+        h = hashlib.sha256()
+        with open(path, "rb") as f:
+            for chunk in iter(lambda: f.read(1 << 20), b""):
+                h.update(chunk)
+        digest = h.hexdigest()
+    except OSError:
+        pass
+    os_name = {"darwin": "darwin", "win32": "win32"}.get(sys.platform, "linux" if sys.platform.startswith("linux") else sys.platform)
+    out = json.dumps({"v": 1, "os": os_name, "signed": signed, "signer": signer, "sha256": digest})
+    _INTEGRITY[path] = out
+    return out
+
+
 def open_sealed(device_secret: str, instance_id: str, sealed: Dict[str, Any]) -> str:
     """Opens protected content: ChaCha20-Poly1305 with the copy's secret, bound to its instance ID. Raises ValueError."""
     if sealed.get("alg") != "chacha20-poly1305":
@@ -413,6 +462,7 @@ class Purple:
         machine_id: Optional[str] = None,
         now: Optional[Callable[[], _dt.datetime]] = None,
         managed_key: bool = True,
+        integrity_check: bool = True,
         bundle_id: Optional[str] = None,
         vendor: Optional[str] = None,
         app_name: Optional[str] = None,
@@ -452,6 +502,7 @@ class Purple:
         self._device: Optional[str] = None
         self._lock = threading.RLock()
         self._managed = managed_key
+        self._integrity = integrity_check
         self.bundle_id, self.vendor, self.app_name = bundle_id, vendor, app_name
         if proxy is False:
             handler = urllib.request.ProxyHandler({})
@@ -526,6 +577,10 @@ class Purple:
             body["instance_id"] = s.get("instance_id") or ""
         if kind != "deactivate":
             body["device_secret"] = self._device_secret(s)
+            if self._integrity:
+                rep = integrity_report()
+                if rep:
+                    body["integrity"] = rep
         return self._request("POST", f"{self.api_base}/v1/licenses/{kind}", body)
 
     def _device_secret(self, s: Dict[str, Any]) -> str:

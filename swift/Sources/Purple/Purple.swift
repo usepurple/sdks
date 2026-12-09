@@ -18,7 +18,7 @@ public enum LicenseReason: String, Sendable {
     case noLicense = "no_license", notActivated = "not_activated", expired, disabled, wrongProduct = "wrong_product",
          wrongDevice = "wrong_device", offlineTooLong = "offline_too_long", clockChanged = "clock_changed",
          badSignature = "bad_signature", server, noSeats = "no_seats", wrongVersion = "wrong_version",
-         noLaunches = "no_launches", activationLimit = "activation_limit"
+         noLaunches = "no_launches", activationLimit = "activation_limit", tampered
 
     /// The reason for a refusal purple explained with a stable error code.
     static func from(code: String?, fallback: LicenseReason) -> LicenseReason {
@@ -26,7 +26,7 @@ public enum LicenseReason: String, Sendable {
         switch code {
         case "key_not_found": return .noLicense
         case "instance_not_found": return .notActivated
-        case "disabled", "expired", "wrong_version", "no_launches", "activation_limit", "no_seats": return LicenseReason(rawValue: code) ?? fallback
+        case "disabled", "expired", "wrong_version", "no_launches", "activation_limit", "no_seats", "tampered": return LicenseReason(rawValue: code) ?? fallback
         default: return fallback
         }
     }
@@ -198,6 +198,7 @@ public final class Purple: @unchecked Sendable {
     private let now: () -> Date
     private let machineId: String?
     private let readsManagedKey: Bool
+    private let integrityCheck: Bool
     private let bundleId: String?
     private let lock = NSRecursiveLock()  // recursive: status() and judge() read deviceId, which locks too
     /// Runs `body` holding the lock. A plain function, so async methods can use it (NSLock can't be taken directly there).
@@ -222,7 +223,7 @@ public final class Purple: @unchecked Sendable {
                 apiBase: URL = URL(string: "https://api.usepurple.dev")!, deviceName: String? = nil,
                 store: PurpleStore? = nil, timeout: TimeInterval = 10, session: URLSession? = nil,
                 now: @escaping () -> Date = Date.init, machineId: String? = nil,
-                managedKey: Bool = true, bundleId: String? = nil, proxy: PurpleProxy = .system) throws {
+                managedKey: Bool = true, bundleId: String? = nil, proxy: PurpleProxy = .system, integrityCheck: Bool = true) throws {
         guard !productId.isEmpty else { throw PurpleError.misconfigured("purple: productId is required.") }
         guard !publicKeys.isEmpty else { throw PurpleError.misconfigured("purple: add your public signing key (Settings, Developers) to publicKeys.") }
         guard !appVersion.isEmpty else { throw PurpleError.misconfigured("purple: appVersion is required.") }
@@ -243,6 +244,7 @@ public final class Purple: @unchecked Sendable {
         self.now = now
         self.machineId = machineId
         self.readsManagedKey = managedKey
+        self.integrityCheck = integrityCheck
         self.bundleId = bundleId
     }
 
@@ -419,6 +421,30 @@ public final class Purple: @unchecked Sendable {
         return out(nil)
     }
 
+    private static let integrityMemo: String? = {
+        var signed: Bool? = nil, signer: String? = nil, sha: String? = nil
+        // The app as it is on disk (code and sealed resources), checked strictly: a patched file fails here.
+        var me: SecCode?, staticCode: SecStaticCode?
+        if SecCodeCopySelf([], &me) == errSecSuccess, let me, SecCodeCopyStaticCode(me, [], &staticCode) == errSecSuccess, let staticCode {
+            let status = SecStaticCodeCheckValidity(staticCode, SecCSFlags(rawValue: kSecCSStrictValidate), nil)
+            let broken: [OSStatus] = [errSecCSUnsigned, errSecCSSignatureFailed, errSecCSSignatureInvalid, errSecCSBadResource,
+                                      errSecCSResourcesNotSealed, errSecCSResourcesInvalid, errSecCSResourcesNotFound, errSecCSReqFailed]
+            signed = status == errSecSuccess ? true : broken.contains(status) ? false : nil
+            var info: CFDictionary?
+            if signed == true, SecCodeCopySigningInformation(staticCode, SecCSFlags(rawValue: kSecCSSigningInformation), &info) == errSecSuccess,
+               let d = info as? [String: Any], let team = d[kSecCodeInfoTeamIdentifier as String] as? String, !team.isEmpty { signer = team }
+        }
+        if let url = Bundle.main.executableURL, let data = try? Data(contentsOf: url, options: .mappedIfSafe) {
+            sha = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        }
+        let o: [String: Any] = ["v": 1, "os": "darwin", "signed": signed.map { $0 as Any } ?? NSNull(), "signer": signer.map { $0 as Any } ?? NSNull(), "sha256": sha.map { $0 as Any } ?? NSNull()]
+        return (try? JSONSerialization.data(withJSONObject: o)).flatMap { String(data: $0, encoding: .utf8) }
+    }()
+
+    /// Tamper checks: this app's own code signature as one short JSON string, worked out once per run.
+    /// {"os","signed","signer","sha256"}: whether the signature is intact (strict, resources included), and the Team ID.
+    public static func integrityReport() -> String? { integrityMemo }
+
     /// This copy's secret, made once and kept with the saved state.
     private func deviceSecret() -> String {
         lock.lock(); defer { lock.unlock() }
@@ -521,6 +547,7 @@ public final class Purple: @unchecked Sendable {
         if let r = appReleasedAt { body["app_released_at"] = r }
         if kind == "activate" { body["instance_name"] = deviceName; body["fingerprint"] = deviceId } else { body["instance_id"] = s.instanceId ?? "" }
         if kind != "deactivate" { body["device_secret"] = deviceSecret() }
+        if kind != "deactivate", integrityCheck, let rep = Purple.integrityReport() { body["integrity"] = rep }
         var req = URLRequest(url: apiBase.appendingPathComponent("v1/licenses/\(kind)"))
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")

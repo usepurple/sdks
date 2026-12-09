@@ -123,6 +123,15 @@ The value is empty (null, None, nil) until a key is activated, and again wheneve
 for something the app genuinely needs, not just as a yes/no, so a patched copy is missing real parts rather than one
 check. Lilac plan and up.
 
+## Tamper checks
+
+With each activation and check, every SDK tells purple whether the running app's code signature is intact and who
+signed it (macOS code signing, Windows Authenticode), with the SHA-256 of the app's file. Patching an app breaks its
+signature, or makes whoever patched it sign it as someone else. In purple, set your Apple Team ID and Windows publisher
+on the product and choose what happens to a modified copy: record it (the default), stop sending it protected content,
+or refuse the key (reason `tampered`). Nothing is sent about the person, and on Linux only the hash is sent. Turn it off
+with the SDK's integrity-check option (`integrityCheck: false`, `integrity_check=False`, and so on).
+
 ## Merged products
 
 If you merge products in purple (for example one product per paid tier, merged into one product with tiers), apps

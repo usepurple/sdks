@@ -46,3 +46,9 @@ sealed for that computer. A copy patched to say it's activated gets nothing to o
 let presetsKey = purple.protectedValue("presets_key") // nil until a key is active
 let all = purple.protectedValues()
 ```
+
+## Tamper checks
+
+Each activation and check also says whether this app's code signature is intact and who signed it, so purple can spot
+patched copies. Set your Apple Team ID and Windows publisher on the product in purple, and choose what happens to a
+modified copy: record it, stop sending it protected content, or refuse it (reason `tampered`). On by default.

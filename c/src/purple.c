@@ -21,6 +21,7 @@
 #  define PP_MKDIR(p) mkdir(p, 0700)
 #endif
 #ifdef __APPLE__
+#  include <mach-o/dyld.h>
 #  include <CoreFoundation/CoreFoundation.h>
 #  include <IOKit/IOKitLib.h>
 #  include <CFNetwork/CFNetwork.h>
@@ -32,7 +33,7 @@
 struct purple_handle {
     char *product_id, *app_version, *app_released_at, *api_base, *device_name, *store_path, *machine_id;
     char *vendor, *app_name, *bundle_id, *proxy;   /* business deployment */
-    int managed_off;
+    int managed_off, integrity_off;
     char **keys;
     size_t key_count;
     long timeout;
@@ -58,7 +59,7 @@ void purple_test_set_now(purple_t *p, long long unix_seconds) { p->now_override 
 const char *purple_reason_name(purple_reason r) {
     static const char *names[] = {"ok", "no_license", "not_activated", "expired", "disabled", "wrong_product", "wrong_device",
                                   "offline_too_long", "clock_changed", "bad_signature", "server", "no_seats",
-                                  "wrong_version", "no_launches", "activation_limit"};
+                                  "wrong_version", "no_launches", "activation_limit", "tampered"};
     return (unsigned)r < sizeof names / sizeof names[0] ? names[r] : "server";
 }
 
@@ -73,6 +74,7 @@ static purple_reason reason_for(const char *code, purple_reason fallback) {
     if (!strcmp(code, "no_launches")) return PURPLE_NO_LAUNCHES;
     if (!strcmp(code, "activation_limit")) return PURPLE_ACTIVATION_LIMIT;
     if (!strcmp(code, "no_seats")) return PURPLE_NO_SEATS;
+    if (!strcmp(code, "tampered")) return PURPLE_TAMPERED;
     return fallback;
 }
 
@@ -530,6 +532,7 @@ purple_t *purple_new(const purple_config *cfg, char *err, size_t err_len) {
     p->bundle_id = dup_or_null(cfg->bundle_id);
     p->proxy = dup_or_null(cfg->proxy);
     p->managed_off = cfg->managed_key_off;
+    p->integrity_off = cfg->integrity_check_off;
     p->machine_id = dup_or_null(cfg->machine_id);
     p->keys = (char **)calloc(cfg->public_key_count, sizeof(char *));
     for (i = 0; i < cfg->public_key_count; i++) p->keys[p->key_count++] = strdup(cfg->public_keys[i] ? cfg->public_keys[i] : "");
@@ -628,6 +631,99 @@ purple_state purple_status(purple_t *p) {
     else r = judge(p, &s, s.payload, s.signature, 1, NULL);
     saved_free(&s);
     return r;
+}
+
+#if defined(__APPLE__) || defined(_WIN32)
+/* Runs a command and keeps the first `cap` bytes of what it prints. Returns its exit status, or -1. */
+static int run_capture(const char *cmd, char *out, size_t cap) {
+    FILE *f;
+    size_t n;
+#ifdef _WIN32
+    f = _popen(cmd, "r");
+#else
+    f = popen(cmd, "r");
+#endif
+    out[0] = 0;
+    if (!f) return -1;
+    n = fread(out, 1, cap - 1, f);
+    out[n] = 0;
+#ifdef _WIN32
+    return _pclose(f);
+#else
+    { int st = pclose(f); return st >= 0 && (st & 0x7f) == 0 ? (st >> 8) & 0xff : -1; }
+#endif
+}
+#endif
+
+const char *purple_integrity_report(void) {
+    static char report[300];
+    static int done;
+    char path[2048] = {0}, out[4096], sha_hex[65] = {0}, signer[160] = {0};
+    const char *signed_s = "null", *os;
+    if (done) return report;
+    done = 1;
+#if defined(__APPLE__)
+    { uint32_t sz = sizeof path; if (_NSGetExecutablePath(path, &sz) != 0) path[0] = 0; }
+    os = "darwin";
+#elif defined(_WIN32)
+    GetModuleFileNameA(NULL, path, sizeof path);
+    os = "win32";
+#else
+    { ssize_t n = readlink("/proc/self/exe", path, sizeof path - 1); path[n > 0 ? n : 0] = 0; }
+    os = "linux";
+#endif
+    if (*path && !strchr(path, '\'') && !strchr(path, '"')) {
+#if defined(__APPLE__) || defined(_WIN32)
+        char cmd[2300];
+#endif
+#if defined(__APPLE__)
+        char target[2048];
+        char *app = strstr(path, ".app/");
+        int st;
+        snprintf(target, sizeof target, "%.*s", app ? (int)(app - path + 4) : (int)strlen(path), path);
+        snprintf(cmd, sizeof cmd, "/usr/bin/codesign --verify --strict '%s' 2>/dev/null", target);
+        st = run_capture(cmd, out, sizeof out);
+        signed_s = st == 0 ? "true" : st == 1 || st == 3 ? "false" : "null";
+        if (st == 0) {
+            char *t;
+            snprintf(cmd, sizeof cmd, "/usr/bin/codesign -dv --verbose=2 '%s' 2>&1", target);
+            run_capture(cmd, out, sizeof out);
+            t = strstr(out, "TeamIdentifier=");
+            if (t) { size_t k = 0; t += 15; while (t[k] && t[k] != '\n' && k < sizeof signer - 1) { signer[k] = t[k]; k++; } signer[k] = 0; if (!strcmp(signer, "not set")) signer[0] = 0; }
+        }
+#elif defined(_WIN32)
+        char *nl, *cn;
+        snprintf(cmd, sizeof cmd, "powershell.exe -NoProfile -NonInteractive -Command \"$s = Get-AuthenticodeSignature -LiteralPath '%s'; Write-Output $s.Status; Write-Output $s.SignerCertificate.Subject\"", path);
+        run_capture(cmd, out, sizeof out);
+        nl = strchr(out, '\n');
+        if (nl) *nl = 0;
+        { size_t k = strlen(out); while (k && (out[k - 1] == '\r' || out[k - 1] == ' ')) out[--k] = 0; }
+        signed_s = !strcmp(out, "Valid") || !strcmp(out, "NotTrusted") ? "true" : !strcmp(out, "NotSigned") || !strcmp(out, "HashMismatch") ? "false" : "null";
+        if (nl && !strcmp(signed_s, "true") && (cn = strstr(nl + 1, "CN=")) != NULL) {
+            size_t k = 0; cn += 3; if (*cn == '"') cn++;
+            while (cn[k] && cn[k] != ',' && cn[k] != '"' && cn[k] != '\r' && cn[k] != '\n' && k < sizeof signer - 1) { signer[k] = cn[k]; k++; }
+            signer[k] = 0;
+        }
+#endif
+    }
+    if (*path) {
+        FILE *f = fopen(path, "rb");
+        if (f) {
+            pp_sha256 c; uint8_t d[32]; size_t n, i;
+            pp_sha256_init(&c);
+            while ((n = fread(out, 1, sizeof out, f)) > 0) pp_sha256_update(&c, out, n);
+            fclose(f);
+            pp_sha256_final(&c, d);
+            for (i = 0; i < 32; i++) snprintf(sha_hex + i * 2, 3, "%02x", d[i]);
+        }
+    }
+    {
+        size_t k;
+        for (k = 0; signer[k]; k++) if (signer[k] == '"' || signer[k] == '\\' || (unsigned char)signer[k] < 32) signer[k] = '_';
+    }
+    snprintf(report, sizeof report, "{\"v\":1,\"os\":\"%s\",\"signed\":%s,\"signer\":%s%s%s,\"sha256\":%s%s%s}", os, signed_s,
+             *signer ? "\"" : "", *signer ? signer : "null", *signer ? "\"" : "", *sha_hex ? "\"" : "", *sha_hex ? sha_hex : "null", *sha_hex ? "\"" : "");
+    return report;
 }
 
 /* This copy's own secret (32 random bytes, base64url), made once and kept beside the saved state. Protected content is
@@ -767,6 +863,7 @@ static long call(purple_t *p, const char *kind, const saved_t *s, pj **reply) {
         char secret[48];
         if (device_secret(p, secret)) { pp_buf_adds(&body, ",\"device_secret\":"); pp_buf_json_string(&body, secret); }
         crypto_wipe(secret, sizeof secret);
+        if (!p->integrity_off) { pp_buf_adds(&body, ",\"integrity\":"); pp_buf_json_string(&body, purple_integrity_report()); }
     }
     pp_buf_adds(&body, "}");
     snprintf(url, sizeof url, "%s/v1/licenses/%s", p->api_base, kind);

@@ -60,6 +60,8 @@ pub enum Reason {
     NoSeats,
     WrongVersion,
     NoLaunches,
+    /// This copy of the app was modified (its code signature is broken or someone else signed it).
+    Tampered,
     ActivationLimit,
     Server,
 }
@@ -81,6 +83,7 @@ impl Reason {
             Reason::WrongVersion => "wrong_version",
             Reason::NoLaunches => "no_launches",
             Reason::ActivationLimit => "activation_limit",
+            Reason::Tampered => "tampered",
             Reason::Server => "server",
         }
     }
@@ -95,6 +98,7 @@ impl Reason {
             Some("wrong_version") => Reason::WrongVersion,
             Some("no_launches") => Reason::NoLaunches,
             Some("activation_limit") => Reason::ActivationLimit,
+            Some("tampered") => Reason::Tampered,
             Some("no_seats") => Reason::NoSeats,
             _ => fallback,
         }
@@ -366,6 +370,8 @@ pub struct Config {
     /// Business deployment: a key IT sets is used when the app has none, or a different one. Default true. See
     /// [`managed_license_key`] for where IT can set it.
     pub managed_key: bool,
+    /// Tamper checks: send this app's code-signature report with each activation and check. Default true.
+    pub integrity_check: bool,
     /// Mac: the app's bundle ID, whose managed preferences (a configuration profile) can set LicenseKey.
     pub bundle_id: Option<String>,
     /// Windows: HKLM\SOFTWARE\Policies\<vendor>\<app_name>, whose LicenseKey value IT can set.
@@ -403,6 +409,7 @@ impl Config {
             timeout: Duration::from_secs(10),
             clock: None,
             managed_key: true,
+            integrity_check: true,
             bundle_id: None,
             vendor: None,
             app_name: None,
@@ -416,6 +423,8 @@ impl Config {
     pub fn policy(mut self, vendor: impl Into<String>, app_name: impl Into<String>) -> Self { self.vendor = Some(vendor.into()); self.app_name = Some(app_name.into()); self }
     /// Turn off reading a key set by IT.
     pub fn managed_key(mut self, on: bool) -> Self { self.managed_key = on; self }
+    /// Tamper checks (on by default): send whether this app's code signature is intact, and who signed it.
+    pub fn integrity_check(mut self, on: bool) -> Self { self.integrity_check = on; self }
     pub fn proxy(mut self, proxy: Proxy) -> Self { self.proxy = proxy; self }
     pub fn api_base(mut self, url: impl Into<String>) -> Self { self.api_base = url.into(); self }
     pub fn device_name(mut self, name: impl Into<String>) -> Self { self.device_name = name.into(); self }
@@ -482,6 +491,45 @@ pub fn verify_signature<K: AsRef<str>>(payload: &str, signature: &str, public_ke
 }
 
 /// The signed license inside a payload (base64url JSON).
+/// Tamper checks: this app's own code signature as one short JSON string, worked out once per run.
+/// {"os","signed","signer","sha256"}; signed is null when it can't be told (Linux, or the system tool is missing).
+pub fn integrity_report() -> Option<String> {
+    static MEMO: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    MEMO.get_or_init(|| {
+        let exe = std::env::current_exe().ok()?;
+        let path = exe.to_string_lossy().to_string();
+        let (mut signed, mut signer): (Option<bool>, Option<String>) = (None, None);
+        if cfg!(target_os = "macos") {
+            let target = path.find(".app/").map(|i| path[..i + 4].to_string()).unwrap_or_else(|| path.clone());
+            if let Ok(v) = std::process::Command::new("/usr/bin/codesign").args(["--verify", "--strict", &target]).output() {
+                signed = match v.status.code() { Some(0) => Some(true), Some(1) | Some(3) => Some(false), _ => None };
+            }
+            if signed == Some(true) {
+                if let Ok(d) = std::process::Command::new("/usr/bin/codesign").args(["-dv", "--verbose=2", &target]).output() {
+                    let text = format!("{}{}", String::from_utf8_lossy(&d.stderr), String::from_utf8_lossy(&d.stdout));
+                    signer = text.lines().find_map(|l| l.strip_prefix("TeamIdentifier=")).map(|t| t.trim().to_string()).filter(|t| t != "not set" && !t.is_empty());
+                }
+            }
+        } else if cfg!(windows) {
+            let q = path.replace('\'', "''");
+            let cmd = format!("$s = Get-AuthenticodeSignature -LiteralPath '{q}'; Write-Output $s.Status; Write-Output $s.SignerCertificate.Subject");
+            if let Ok(r) = std::process::Command::new("powershell.exe").args(["-NoProfile", "-NonInteractive", "-Command", &cmd]).output() {
+                let out = String::from_utf8_lossy(&r.stdout).to_string();
+                let mut lines = out.lines().map(str::trim);
+                let status = lines.next().unwrap_or("");
+                signed = match status { "Valid" | "NotTrusted" => Some(true), "NotSigned" | "HashMismatch" => Some(false), _ => None };
+                if signed == Some(true) {
+                    let subject = lines.next().unwrap_or("");
+                    signer = subject.split(',').map(str::trim).find_map(|p| p.strip_prefix("CN=")).map(|c| c.trim_matches('"').to_string());
+                }
+            }
+        }
+        let sha256 = fs::read(&exe).ok().map(|b| Sha256::digest(&b).iter().map(|x| format!("{x:02x}")).collect::<String>());
+        let os = if cfg!(target_os = "macos") { "darwin" } else if cfg!(windows) { "win32" } else { "linux" };
+        Some(json!({ "v": 1, "os": os, "signed": signed, "signer": signer, "sha256": sha256 }).to_string())
+    }).clone()
+}
+
 /// Opens protected content: ChaCha20-Poly1305 with the copy's secret, bound to its instance ID.
 pub fn open_sealed(device_secret: &str, instance_id: &str, sealed: &Value) -> Result<String, Error> {
     let bad = || Error("purple: sealed values don't open".into());
@@ -730,6 +778,7 @@ impl Purple {
                 st.device_secret = Some(secret);
             }
             body["device_secret"] = json!(st.device_secret);
+            if c.integrity_check { if let Some(r) = integrity_report() { body["integrity"] = json!(r); } }
         }
         self.post(&format!("/v1/licenses/{kind}"), body)
     }

@@ -22,6 +22,7 @@ enum class EPurpleReason : uint8
 	WrongVersion,
 	NoLaunches,
 	ActivationLimit,
+	Tampered,
 };
 
 /** The answer to Check, Activate and Start Trial. */

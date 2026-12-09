@@ -56,3 +56,9 @@ sealed for that computer. A copy patched to say it's activated gets nothing to o
 ```cpp
 const FString PresetsKey = GetGameInstance()->GetSubsystem<UPurpleSubsystem>()->ProtectedValue(TEXT("presets_key"));
 ```
+
+## Tamper checks
+
+Each activation and check also says whether this app's code signature is intact and who signed it, so purple can spot
+patched copies. Set your Apple Team ID and Windows publisher on the product in purple, and choose what happens to a
+modified copy: record it, stop sending it protected content, or refuse it (reason `tampered`). On by default.

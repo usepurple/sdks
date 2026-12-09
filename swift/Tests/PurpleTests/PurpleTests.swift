@@ -20,6 +20,14 @@ final class PurpleTests: XCTestCase {
         XCTAssertNil(Purple.openSealed(deviceSecret: p["device_secret"] as! String, instanceId: "another-instance", sealed: sealed))
     }
 
+    func testIntegrityReport() throws {
+        let r = try XCTUnwrap(Purple.integrityReport())
+        let o = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(r.utf8)) as? [String: Any])
+        XCTAssertEqual(o["os"] as? String, "darwin")
+        XCTAssertNotNil(o["signed"])
+        XCTAssertEqual((o["sha256"] as? String)?.count, 64)
+    }
+
     func testDeviceId() {
         let d = v["device"] as! [String: String]
         XCTAssertEqual(Purple.deviceId(productId: d["product_id"]!, machineId: d["machine_id"]!), d["expected"])
