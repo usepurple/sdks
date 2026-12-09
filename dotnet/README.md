@@ -30,3 +30,13 @@ the key IT set. `Proxy = "http://proxy.corp:3128"` uses that proxy and `Proxy = 
 `HTTPS_PROXY` and `NO_PROXY`, then the computer's own setting.
 
 Tests: `cd tests/Purple.Tests && dotnet run -- ../../../testdata [fixture.json]`. See `../README.md`.
+
+## Protected content
+
+Values you keep in purple (Products, Protected content) instead of inside the app, sent only to activated copies and
+sealed for that computer. A copy patched to say it's activated gets nothing to open. Lilac plan and up.
+
+```csharp
+var presetsKey = client.ProtectedValue("presets_key"); // null until a key is active
+var all = client.ProtectedValues();
+```

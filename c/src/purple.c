@@ -12,6 +12,7 @@
 
 #ifdef _WIN32
 #  include <windows.h>
+#  include <wincrypt.h>
 #  include <direct.h>
 #  define PP_MKDIR(p) _mkdir(p)
 #else
@@ -629,6 +630,126 @@ purple_state purple_status(purple_t *p) {
     return r;
 }
 
+/* This copy's own secret (32 random bytes, base64url), made once and kept beside the saved state. Protected content is
+ * sealed with it. Returns 1 with out filled, 0 if no randomness was available. */
+static int random_bytes(uint8_t *b, size_t n) {
+#ifdef _WIN32
+    HCRYPTPROV h;
+    int ok = CryptAcquireContextA(&h, NULL, NULL, PROV_RSA_FULL, CRYPT_VERIFYCONTEXT) && CryptGenRandom(h, (DWORD)n, b);
+    if (ok) CryptReleaseContext(h, 0);
+    return ok;
+#else
+    FILE *f = fopen("/dev/urandom", "rb");
+    size_t got = f ? fread(b, 1, n, f) : 0;
+    if (f) fclose(f);
+    return got == n;
+#endif
+}
+static void b64url_encode(const uint8_t *in, size_t n, char *out) {
+    static const char T[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    size_t i, o = 0;
+    for (i = 0; i + 2 < n; i += 3) { unsigned v = in[i] << 16 | in[i + 1] << 8 | in[i + 2]; out[o++] = T[v >> 18]; out[o++] = T[v >> 12 & 63]; out[o++] = T[v >> 6 & 63]; out[o++] = T[v & 63]; }
+    if (n - i == 1) { unsigned v = in[i] << 16; out[o++] = T[v >> 18]; out[o++] = T[v >> 12 & 63]; }
+    else if (n - i == 2) { unsigned v = in[i] << 16 | in[i + 1] << 8; out[o++] = T[v >> 18]; out[o++] = T[v >> 12 & 63]; out[o++] = T[v >> 6 & 63]; }
+    out[o] = 0;
+}
+static int device_secret(purple_t *p, char out[48]) {
+    char path[1100];
+    FILE *f;
+    uint8_t b[32];
+    size_t n;
+    snprintf(path, sizeof path, "%s.secret", p->store_path);
+    f = fopen(path, "rb");
+    if (f) { n = fread(out, 1, 43, f); fclose(f); out[n] = 0; if (n == 43) return 1; }
+    if (!random_bytes(b, sizeof b)) return 0;
+    b64url_encode(b, sizeof b, out);
+    crypto_wipe(b, sizeof b);
+    f = fopen(path, "wb");
+    if (f) { fwrite(out, 1, 43, f); fclose(f); }
+#ifndef _WIN32
+    chmod(path, 0600);
+#endif
+    return 1;
+}
+
+long purple_open_sealed(const char *device_secret_b64, const char *instance_id, const char *nonce_b64, const char *data_b64, char *out, size_t cap) {
+    uint8_t key[33], nonce[13], *data;
+    long n, len;
+    crypto_aead_ctx ctx;
+    if (!device_secret_b64 || !instance_id || !nonce_b64 || !data_b64 || !out || !cap) return -1;
+    if (pp_b64_decode(device_secret_b64, key, sizeof key) != 32 || pp_b64_decode(nonce_b64, nonce, sizeof nonce) != 12) return -1;
+    data = (uint8_t *)malloc(strlen(data_b64) + 4);
+    n = data ? pp_b64_decode(data_b64, data, strlen(data_b64) + 4) : -1;
+    if (n < 16 || (size_t)(n - 16) + 1 > cap) { free(data); crypto_wipe(key, sizeof key); return -1; }
+    len = n - 16;
+    crypto_aead_init_ietf(&ctx, key, nonce);
+    if (crypto_aead_read(&ctx, (uint8_t *)out, data + len, (const uint8_t *)instance_id, strlen(instance_id), data, (size_t)len)) len = -1;
+    else out[len] = 0;
+    crypto_wipe(&ctx, sizeof ctx); crypto_wipe(key, sizeof key); free(data);
+    if (len < 0) out[0] = 0;
+    return len;
+}
+
+/* The decrypted values (a JSON object), malloc'd, or NULL. */
+static char *open_values(purple_t *p) {
+    purple_state st = purple_status(p);
+    saved_t s;
+    char secret[48], *res = NULL;
+    uint8_t *raw;
+    long n;
+    pj *lic;
+    const pj *sealed;
+    if (!st.valid) return NULL;
+    s = load(p);
+    if (s.payload && s.instance_id && device_secret(p, secret)) {
+        raw = (uint8_t *)malloc(strlen(s.payload) + 4);
+        n = raw ? pp_b64_decode(s.payload, raw, strlen(s.payload) + 4) : -1;
+        if (n >= 0) {
+            raw[n] = 0;
+            lic = pj_parse((const char *)raw);
+            sealed = lic ? pj_get(lic, "protected") : NULL;
+            if (sealed && pj_str(sealed, "data") && pj_str(sealed, "nonce") && pj_str(sealed, "alg") && !strcmp(pj_str(sealed, "alg"), "chacha20-poly1305")) {
+                size_t cap = strlen(pj_str(sealed, "data")) + 1;
+                res = (char *)malloc(cap);
+                if (res && purple_open_sealed(secret, s.instance_id, pj_str(sealed, "nonce"), pj_str(sealed, "data"), res, cap) < 0) { free(res); res = NULL; }
+            }
+            pj_free(lic);
+        }
+        free(raw);
+    }
+    crypto_wipe(secret, sizeof secret);
+    saved_free(&s);
+    return res;
+}
+
+long purple_protected_values(purple_t *p, char *out, size_t cap) {
+    char *v = open_values(p);
+    long n;
+    if (!out || !cap) { free(v); return -1; }
+    out[0] = 0;
+    if (!v) return 0;
+    n = (long)strlen(v);
+    if ((size_t)n + 1 > cap) n = -1; else memcpy(out, v, (size_t)n + 1);
+    free(v);
+    return n;
+}
+
+long purple_protected_value(purple_t *p, const char *name, char *out, size_t cap) {
+    char *v = open_values(p);
+    pj *j;
+    const char *x;
+    long n = 0;
+    if (!out || !cap || !name) { free(v); return -1; }
+    out[0] = 0;
+    if (!v) return 0;
+    j = pj_parse(v);
+    x = j ? pj_str(j, name) : NULL;
+    if (x) { n = (long)strlen(x); if ((size_t)n + 1 > cap) n = -1; else memcpy(out, x, (size_t)n + 1); }
+    pj_free(j);
+    free(v);
+    return n;
+}
+
 /* POST /v1/licenses/{kind}. Returns the HTTP status (0 = unreachable) and the parsed reply. */
 static long call(purple_t *p, const char *kind, const saved_t *s, pj **reply) {
     pp_buf body = {0}, out = {0};
@@ -642,6 +763,11 @@ static long call(purple_t *p, const char *kind, const saved_t *s, pj **reply) {
         pp_buf_adds(&body, ",\"instance_name\":"); pp_buf_json_string(&body, p->device_name);
         pp_buf_adds(&body, ",\"fingerprint\":"); pp_buf_json_string(&body, purple_device_id(p));
     } else { pp_buf_adds(&body, ",\"instance_id\":"); pp_buf_json_string(&body, s->instance_id ? s->instance_id : ""); }
+    if (strcmp(kind, "deactivate")) {
+        char secret[48];
+        if (device_secret(p, secret)) { pp_buf_adds(&body, ",\"device_secret\":"); pp_buf_json_string(&body, secret); }
+        crypto_wipe(secret, sizeof secret);
+    }
     pp_buf_adds(&body, "}");
     snprintf(url, sizeof url, "%s/v1/licenses/%s", p->api_base, kind);
     status = http(p, "POST", url, body.s, &out);

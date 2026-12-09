@@ -19,6 +19,8 @@
 
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
 use base64::Engine;
+use chacha20poly1305::aead::{rand_core::RngCore, Aead, KeyInit, OsRng, Payload};
+use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -315,6 +317,9 @@ struct Saved {
     beta_allowed: Option<bool>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     floating: bool,
+    /// This copy's own secret (32 bytes, base64url), sent with each activation and check. Protected content is sealed with it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    device_secret: Option<String>,
 }
 
 fn empty() -> Saved { Saved { v: 1, ..Default::default() } }
@@ -477,6 +482,19 @@ pub fn verify_signature<K: AsRef<str>>(payload: &str, signature: &str, public_ke
 }
 
 /// The signed license inside a payload (base64url JSON).
+/// Opens protected content: ChaCha20-Poly1305 with the copy's secret, bound to its instance ID.
+pub fn open_sealed(device_secret: &str, instance_id: &str, sealed: &Value) -> Result<String, Error> {
+    let bad = || Error("purple: sealed values don't open".into());
+    if sealed.get("alg").and_then(Value::as_str) != Some("chacha20-poly1305") { return Err(bad()); }
+    let d = |v: Option<&Value>| v.and_then(Value::as_str).and_then(|s| URL_SAFE_NO_PAD.decode(s.trim_end_matches('=')).ok());
+    let key = URL_SAFE_NO_PAD.decode(device_secret.trim_end_matches('=')).map_err(|_| bad())?;
+    let (Some(nonce), Some(data)) = (d(sealed.get("nonce")), d(sealed.get("data"))) else { return Err(bad()) };
+    if key.len() != 32 || nonce.len() != 12 { return Err(bad()); }
+    let cipher = ChaCha20Poly1305::new(Key::from_slice(&key));
+    let plain = cipher.decrypt(Nonce::from_slice(&nonce), Payload { msg: &data, aad: instance_id.as_bytes() }).map_err(|_| bad())?;
+    String::from_utf8(plain).map_err(|_| bad())
+}
+
 pub fn decode_payload(payload: &str) -> Option<License> {
     let bytes = b64url(payload)?;
     let raw: Value = serde_json::from_slice(&bytes).ok()?;
@@ -691,7 +709,7 @@ impl Purple {
         }
     }
 
-    fn call(&self, kind: &str, st: &Saved) -> Reply {
+    fn call(&self, kind: &str, st: &mut Saved) -> Reply {
         let c = &self.inner.cfg;
         let mut body = json!({ "license_key": st.license_key.clone().unwrap_or_default(), "product_id": c.product_id, "app_version": c.app_version });
         if let Some(r) = &c.app_released_at { body["app_released_at"] = json!(r); }
@@ -700,6 +718,18 @@ impl Purple {
             body["fingerprint"] = json!(self.device_id());
         } else {
             body["instance_id"] = json!(st.instance_id.clone().unwrap_or_default());
+        }
+        if kind != "deactivate" {
+            if st.device_secret.is_none() {
+                // Made once and kept with the saved state (written now, so it's never lost if this request fails).
+                let mut b = [0u8; 32];
+                OsRng.fill_bytes(&mut b);
+                let secret = self.load().device_secret.unwrap_or_else(|| URL_SAFE_NO_PAD.encode(b));
+                let mut stored = self.load();
+                if stored.device_secret.is_none() { stored.device_secret = Some(secret.clone()); self.save(&stored); }
+                st.device_secret = Some(secret);
+            }
+            body["device_secret"] = json!(st.device_secret);
         }
         self.post(&format!("/v1/licenses/{kind}"), body)
     }
@@ -747,6 +777,19 @@ impl Purple {
         out
     }
 
+    /// Protected content: values the seller set in purple, sent only to activated copies and sealed for this computer.
+    /// Empty when the license isn't valid right now (offline checks included), or nothing is protected.
+    pub fn protected_values(&self) -> std::collections::BTreeMap<String, String> {
+        let st = self.status();
+        let sealed = if st.valid { st.license.as_ref().and_then(|l| l.raw.get("protected").cloned()) } else { None };
+        let saved = { let _g = self.inner.lock.lock().unwrap(); self.load() };
+        let (Some(sealed), Some(secret), Some(inst)) = (sealed, saved.device_secret, saved.instance_id) else { return Default::default() };
+        open_sealed(&secret, &inst, &sealed).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    }
+
+    /// One protected value by name.
+    pub fn protected_value(&self, name: &str) -> Option<String> { self.protected_values().remove(name) }
+
     /// Decide from the saved reply only, without the network.
     pub fn status(&self) -> LicenseState {
         let _g = self.inner.lock.lock().unwrap();
@@ -771,7 +814,7 @@ impl Purple {
         let prev = self.load();
         let mut st = prev.clone();
         st.license_key = Some(key.clone());
-        let (status, j) = match self.call("activate", &st) {
+        let (status, j) = match self.call("activate", &mut st) {
             Reply::Unreachable => return LicenseState::no(Reason::Server, Some(UNREACHABLE.into()), true, Some(key)),
             Reply::Got(code, j) => (code, j),
         };
@@ -838,7 +881,7 @@ impl Purple {
             drop(_g);
             return self.status();
         }
-        let (status, j) = match self.call("validate", &st) {
+        let (status, j) = match self.call("validate", &mut st) {
             Reply::Got(code, j) if code < 500 => (code, j),
             _ => { drop(_g); return self.status(); }
         };
@@ -938,7 +981,7 @@ impl Purple {
         let mut st = self.load();
         let floating = st.payload.as_deref().and_then(decode_payload).map(|l| l.floating).unwrap_or(false);
         if !floating || st.license_key.is_none() || st.instance_id.is_none() { return Outcome { ok: true, message: None }; }
-        match self.call("deactivate", &st) {
+        match self.call("deactivate", &mut st.clone()) {
             Reply::Unreachable => Outcome { ok: false, message: Some("Couldn't reach the license server. The seat comes back on its own in a few minutes.".into()) },
             Reply::Got(code, j) => {
                 let ok = j.get("deactivated") == Some(&Value::Bool(true)) || code == 404;
@@ -963,7 +1006,7 @@ impl Purple {
             self.forget();
             return Outcome { ok: true, message: None };
         }
-        match self.call("deactivate", &st) {
+        match self.call("deactivate", &mut st.clone()) {
             Reply::Unreachable => Outcome { ok: false, message: Some(UNREACHABLE.into()) },
             Reply::Got(code, j) => {
                 let ok = j.get("deactivated") == Some(&Value::Bool(true)) || code == 404;

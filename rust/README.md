@@ -58,3 +58,13 @@ PURPLE_FIXTURE=fixture.json cargo test --all-features   # plus the live tests ag
 ```
 
 See `../README.md` for how every purple SDK behaves. MIT License. Copyright (c) 2026 Fuse Labs.
+
+## Protected content
+
+Values you keep in purple (Products, Protected content) instead of inside the app, sent only to activated copies and
+sealed for that computer. A copy patched to say it's activated gets nothing to open. Lilac plan and up.
+
+```rust
+let presets_key = purple.protected_value("presets_key"); // None until a key is active
+let all = purple.protected_values();
+```

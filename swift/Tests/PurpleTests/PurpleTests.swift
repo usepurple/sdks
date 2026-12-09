@@ -12,6 +12,14 @@ final class PurpleTests: XCTestCase {
         v = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as! [String: Any]
     }
 
+    func testProtectedContent() throws {
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "protected", withExtension: "json"))
+        let p = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as! [String: Any]
+        let sealed = p["sealed"] as! [String: Any]
+        XCTAssertEqual(Purple.openSealed(deviceSecret: p["device_secret"] as! String, instanceId: p["instance_id"] as! String, sealed: sealed), p["plaintext"] as? String)
+        XCTAssertNil(Purple.openSealed(deviceSecret: p["device_secret"] as! String, instanceId: "another-instance", sealed: sealed))
+    }
+
     func testDeviceId() {
         let d = v["device"] as! [String: String]
         XCTAssertEqual(Purple.deviceId(productId: d["product_id"]!, machineId: d["machine_id"]!), d["expected"])

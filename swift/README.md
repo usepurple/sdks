@@ -36,3 +36,13 @@ SDK uses `HTTPS_PROXY` and `NO_PROXY`, then the Mac's own setting.
 
 Tests: `swift test` (the shared vectors), or `PURPLE_FIXTURE=fixture.json swift test` against a local purple.
 See `../README.md` for how every purple SDK behaves.
+
+## Protected content
+
+Values you keep in purple (Products, Protected content) instead of inside the app, sent only to activated copies and
+sealed for that computer. A copy patched to say it's activated gets nothing to open. Lilac plan and up.
+
+```swift
+let presetsKey = purple.protectedValue("presets_key") // nil until a key is active
+let all = purple.protectedValues()
+```

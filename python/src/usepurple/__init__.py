@@ -33,13 +33,13 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Protocol
 
-from . import _ed25519
+from . import _chacha, _ed25519
 
 __version__ = "1.0.0"
 __all__ = [
     "Purple", "LicenseState", "License", "Reason", "Outcome", "Update", "UpdateFile", "UpdateCheck",
     "Store", "FileStore", "MemoryStore", "verify_signature", "decode_payload", "device_id_for", "raw_machine_id",
-    "managed_license_key",
+    "managed_license_key", "open_sealed",
 ]
 
 DEFAULT_API = "https://api.usepurple.dev"
@@ -389,6 +389,14 @@ def _format_time(ms: int) -> str:
 
 # --------------------------------------------------------------------------------------------------------------------
 
+def open_sealed(device_secret: str, instance_id: str, sealed: Dict[str, Any]) -> str:
+    """Opens protected content: ChaCha20-Poly1305 with the copy's secret, bound to its instance ID. Raises ValueError."""
+    if sealed.get("alg") != "chacha20-poly1305":
+        raise ValueError("unknown sealing")
+    d = lambda v: base64.urlsafe_b64decode(str(v) + "=" * (-len(str(v)) % 4))
+    return _chacha.open_sealed(d(device_secret), d(sealed["nonce"]), d(sealed["data"]), instance_id.encode()).decode("utf-8")
+
+
 class Purple:
     def __init__(
         self,
@@ -516,7 +524,36 @@ class Purple:
             body["fingerprint"] = self.device_id()
         else:
             body["instance_id"] = s.get("instance_id") or ""
+        if kind != "deactivate":
+            body["device_secret"] = self._device_secret(s)
         return self._request("POST", f"{self.api_base}/v1/licenses/{kind}", body)
+
+    def _device_secret(self, s: Dict[str, Any]) -> str:
+        """This copy's own secret (32 bytes, base64url), made once and kept with the saved state."""
+        if not s.get("device_secret"):
+            stored = self._load().get("device_secret")
+            s["device_secret"] = stored or base64.urlsafe_b64encode(os.urandom(32)).decode().rstrip("=")
+            if not stored:
+                self._save({**self._load(), "device_secret": s["device_secret"]})
+        return s["device_secret"]
+
+    def protected_values(self) -> Dict[str, str]:
+        """Protected content: values the seller set in purple, sent only to activated copies and sealed for this
+        computer. Empty when the license isn't valid right now (offline checks included), or nothing is protected."""
+        st = self.status()
+        sealed = st.license.raw.get("protected") if st.valid and st.license else None
+        with self._lock:
+            s = self._load()
+        if not isinstance(sealed, dict) or not s.get("device_secret") or not s.get("instance_id"):
+            return {}
+        try:
+            return json.loads(open_sealed(s["device_secret"], s["instance_id"], sealed))
+        except (ValueError, TypeError):
+            return {}
+
+    def protected_value(self, name: str) -> Optional[str]:
+        """One protected value by name, or None."""
+        return self.protected_values().get(name)
 
     def _judge(self, s: Dict[str, Any], payload: str, signature: str, offline: bool, message: Optional[str] = None) -> LicenseState:
         base: Dict[str, Any] = dict(offline=offline, license_key=s.get("license_key"), message=message)

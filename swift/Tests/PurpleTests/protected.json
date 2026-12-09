@@ -1,0 +1,11 @@
+{
+  "about": "Protected content: ChaCha20-Poly1305 (IETF, 12-byte nonce, 16-byte tag at the end), key = device_secret, associated data = instance_id. Every SDK opens this to plaintext.",
+  "device_secret": "AQgPFh0kKzI5QEdOVVxjanF4f4aNlJuiqbC3vsXM09o",
+  "instance_id": "7d0c6a0e-5b8e-4c3a-9f1e-2a4b6c8d0e1f",
+  "sealed": {
+    "alg": "chacha20-poly1305",
+    "nonce": "AQIDBAUGBwgJCgsM",
+    "data": "k4uTYD5gGw0YvyF2I9L3oA-DI_zgTp4jRx8FYtsHl86WeO-mdyU7ryPsCqb-Y9o6S7k4_wnTl6_AqkcGHk7yECUR6obwTsPVhZkDXt8wlwtvt4n5UmE9lUV5"
+  },
+  "plaintext": "{\"presets_key\":\"crumb-42\",\"max_slices\":\"4\",\"note\":\"toast responsibly ✓\"}"
+}

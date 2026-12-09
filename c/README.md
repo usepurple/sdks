@@ -32,3 +32,13 @@ silently. On Windows, set `cfg.vendor` and `cfg.app_name` (the registry path IT 
 
 Link with `-lcurl`; on macOS also `-framework IOKit -framework CoreFoundation -framework CFNetwork`; on Windows `advapi32`.
 A `purple_t` is not thread-safe. See `../README.md` for how every purple SDK behaves.
+
+## Protected content
+
+Values you keep in purple (Products, Protected content) instead of inside the app, sent only to activated copies and
+sealed for that computer. A copy patched to say it's activated gets nothing to open. Lilac plan and up.
+
+```c
+char value[1024];
+if (purple_protected_value(p, "presets_key", value, sizeof value) > 0) { /* use it */ }
+```

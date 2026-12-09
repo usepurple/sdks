@@ -360,6 +360,8 @@ public final class Purple: @unchecked Sendable {
         var trial = false
         /// The key is floating: with no seat held (after release(), or when all were taken), check() takes one.
         var floating = false
+        /// This copy's own secret (32 bytes, base64url), sent with each activation and check. Protected content is sealed with it.
+        var deviceSecret: String?
     }
 
     private func load() -> Saved {
@@ -370,6 +372,7 @@ public final class Purple: @unchecked Sendable {
         s.latestSeen = Purple.date(o["latest_seen"] as? String)
         s.beta = o["beta"] as? Bool ?? false; s.betaAllowed = o["beta_allowed"] as? Bool; s.trial = o["trial"] as? Bool ?? false
         s.floating = o["floating"] as? Bool ?? false
+        s.deviceSecret = o["device_secret"] as? String
         return s
     }
 
@@ -377,7 +380,10 @@ public final class Purple: @unchecked Sendable {
         func v(_ x: Any?) -> Any { x ?? NSNull() }
         let o: [String: Any] = ["v": 1, "license_key": v(s.licenseKey), "instance_id": v(s.instanceId), "payload": v(s.payload), "signature": v(s.signature),
                                 "latest_seen": v(s.latestSeen.map { Purple.iso.string(from: $0) }), "beta": s.beta, "beta_allowed": v(s.betaAllowed), "trial": s.trial, "floating": s.floating]
-        if let d = try? JSONSerialization.data(withJSONObject: o) { store.write(d) }
+        var all = o
+        // The copy's secret outlives every other change to the saved state (a fresh Saved keeps the stored one).
+        if let secret = s.deviceSecret ?? load().deviceSecret { all["device_secret"] = secret }
+        if let d = try? JSONSerialization.data(withJSONObject: all) { store.write(d) }
     }
 
     // MARK: Licensing
@@ -412,6 +418,42 @@ public final class Purple: @unchecked Sendable {
         if offline, lic.validUntil.map({ t > $0 }) ?? true { return out(lic.launchLimit != nil ? .notActivated : .offlineTooLong) }
         return out(nil)
     }
+
+    /// This copy's secret, made once and kept with the saved state.
+    private func deviceSecret() -> String {
+        lock.lock(); defer { lock.unlock() }
+        var s = load()
+        if let secret = s.deviceSecret { return secret }
+        let secret = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }.base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+        s.deviceSecret = secret
+        save(s)
+        return secret
+    }
+
+    /// Opens protected content: ChaCha20-Poly1305 with the copy's secret, bound to its instance ID. Nil if it doesn't open.
+    public static func openSealed(deviceSecret: String, instanceId: String, sealed: [String: Any]) -> String? {
+        guard sealed["alg"] as? String == "chacha20-poly1305", let key = b64(deviceSecret), key.count == 32,
+              let n = sealed["nonce"] as? String, let nonceData = b64(n), let d = sealed["data"] as? String, let data = b64(d), data.count >= 16,
+              let nonce = try? ChaChaPoly.Nonce(data: nonceData),
+              let box = try? ChaChaPoly.SealedBox(nonce: nonce, ciphertext: data.prefix(data.count - 16), tag: data.suffix(16)),
+              let plain = try? ChaChaPoly.open(box, using: SymmetricKey(data: key), authenticating: Data(instanceId.utf8)) else { return nil }
+        return String(data: plain, encoding: .utf8)
+    }
+
+    /// Protected content: values the seller set in purple, sent only to activated copies and sealed for this Mac.
+    /// Empty when the license isn't valid right now (offline checks included), or nothing is protected.
+    public func protectedValues() -> [String: String] {
+        let st = status()
+        guard st.valid, let sealed = st.license?.raw["protected"] as? [String: Any] else { return [:] }
+        lock.lock(); let s = load(); lock.unlock()
+        guard let secret = s.deviceSecret, let inst = s.instanceId, let text = Purple.openSealed(deviceSecret: secret, instanceId: inst, sealed: sealed),
+              let o = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any] else { return [:] }
+        return o.compactMapValues { $0 as? String }
+    }
+
+    /// One protected value by name, or nil.
+    public func protectedValue(_ name: String) -> String? { protectedValues()[name] }
 
     /// Decide from the saved reply only, without the network.
     public func status() -> LicenseState {
@@ -478,6 +520,7 @@ public final class Purple: @unchecked Sendable {
         var body: [String: String] = ["license_key": s.licenseKey ?? "", "product_id": productId, "app_version": appVersion]
         if let r = appReleasedAt { body["app_released_at"] = r }
         if kind == "activate" { body["instance_name"] = deviceName; body["fingerprint"] = deviceId } else { body["instance_id"] = s.instanceId ?? "" }
+        if kind != "deactivate" { body["device_secret"] = deviceSecret() }
         var req = URLRequest(url: apiBase.appendingPathComponent("v1/licenses/\(kind)"))
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")

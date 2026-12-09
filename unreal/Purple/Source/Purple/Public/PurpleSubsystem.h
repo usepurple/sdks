@@ -40,6 +40,11 @@ public:
 	UFUNCTION(BlueprintPure, Category = "purple")
 	FString ManagedKey() const;
 
+	/** Protected content: a value the seller set in purple, sent only to activated copies and sealed for this computer.
+	 *  Empty when there's no such value, or the license isn't valid right now (offline checks included). */
+	UFUNCTION(BlueprintCallable, Category = "purple")
+	FString ProtectedValue(const FString& Name) const;
+
 	UFUNCTION(BlueprintPure, Category = "purple")
 	bool IsConfigured() const;
 

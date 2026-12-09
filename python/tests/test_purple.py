@@ -140,8 +140,6 @@ class Live(unittest.TestCase):
         self.assertEqual(t1.license.expires_at, mk("py-trial").start_trial().license.expires_at)
 
 
-if __name__ == "__main__":
-    unittest.main()
 
 
 class Business(unittest.TestCase):
@@ -227,3 +225,36 @@ class Business(unittest.TestCase):
             self.assertEqual(off.check().reason, Reason.NO_LICENSE)
         finally:
             srv.shutdown()
+
+
+class ProtectedContent(unittest.TestCase):
+    """The shared vector, with the built-in ChaCha20-Poly1305 and (when installed) the cryptography package."""
+
+    def setUp(self):
+        self.v = json.loads((Path(__file__).resolve().parents[2] / "testdata" / "protected.json").read_text("utf-8"))
+
+    def test_opens_vector(self):
+        self.assertEqual(usepurple.open_sealed(self.v["device_secret"], self.v["instance_id"], self.v["sealed"]), self.v["plaintext"])
+
+    def test_pure_python(self):
+        import builtins
+        real = builtins.__import__
+        def no_crypto(name, *a, **k):
+            if name.startswith("cryptography"):
+                raise ImportError(name)
+            return real(name, *a, **k)
+        builtins.__import__ = no_crypto
+        try:
+            self.assertEqual(usepurple.open_sealed(self.v["device_secret"], self.v["instance_id"], self.v["sealed"]), self.v["plaintext"])
+            with self.assertRaises(ValueError):
+                usepurple.open_sealed(self.v["device_secret"], "another-instance", self.v["sealed"])
+        finally:
+            builtins.__import__ = real
+
+    def test_refuses_other_instance(self):
+        with self.assertRaises(ValueError):
+            usepurple.open_sealed(self.v["device_secret"], "another-instance", self.v["sealed"])
+
+
+if __name__ == "__main__":
+    unittest.main()

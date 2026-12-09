@@ -156,6 +156,15 @@ int purple_managed_key(purple_t *p, char *out, size_t cap);
 /* This device's fingerprint: 64 hex characters, the same in every purple SDK. */
 const char *purple_device_id(purple_t *p);
 
+/* Protected content: values the seller set in purple, sent only to activated copies and sealed for this computer.
+ * purple_protected_value copies one value (NUL-terminated) into out and returns its length; 0 when there's no such
+ * value or the license isn't valid right now (offline checks included); -1 when out is too small.
+ * purple_protected_values writes all of them as one JSON object, the same way. */
+long purple_protected_value(purple_t *p, const char *name, char *out, size_t cap);
+long purple_protected_values(purple_t *p, char *out, size_t cap);
+/* The low-level opener (ChaCha20-Poly1305, key = device secret, associated data = instance ID). -1 if it doesn't open. */
+long purple_open_sealed(const char *device_secret, const char *instance_id, const char *nonce_b64url, const char *data_b64url, char *out, size_t cap);
+
 /* The app's Beta toggle (saved). purple_beta_allowed: 1, 0, or -1 before the first update check. */
 void purple_set_beta(purple_t *p, int on);
 int purple_beta(purple_t *p);

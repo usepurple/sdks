@@ -242,3 +242,12 @@ test("floating keys: seats, check-ins and release", async (t) => {
   assert.equal(offline.status().valid, false);
   a.stop(); b.stop();
 });
+
+test("protected content: opens the shared vector, refuses tampering", async () => {
+  const { openSealed } = await import("../dist/index.js");
+  const v = JSON.parse((await import("node:fs")).readFileSync(new URL("../../testdata/protected.json", import.meta.url), "utf8"));
+  assert.equal(openSealed(v.device_secret, v.instance_id, v.sealed), v.plaintext);
+  assert.throws(() => openSealed(v.device_secret, "another-instance", v.sealed));
+  const bad = { ...v.sealed, data: v.sealed.data.slice(0, -2) + (v.sealed.data.endsWith("AA") ? "BA" : "AA") };
+  assert.throws(() => openSealed(v.device_secret, v.instance_id, bad));
+});

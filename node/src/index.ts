@@ -9,7 +9,7 @@
  * Everything an app needs to know is in the returned state; nothing throws for an ordinary "no" (a wrong key, no
  * network, an expired license). See ../README.md for how all the purple SDKs behave.
  */
-import { createHash, createPublicKey, verify as edVerify } from "node:crypto";
+import { createDecipheriv, createHash, createPublicKey, randomBytes, verify as edVerify } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync, createWriteStream, rmSync } from "node:fs";
 import { hostname, homedir, platform as osPlatform, arch as osArch, release as osRelease } from "node:os";
@@ -40,7 +40,12 @@ function reasonFor(code: unknown, fallback: Reason): Reason {
 }
 
 /** What purple signed about the license. */
+/** Protected content as purple sends it: sealed with this computer's own secret. Read it with protectedValue(). */
+export interface SealedValues { alg: "chacha20-poly1305"; nonce: string; data: string }
+
 export interface SignedLicense {
+  /** Present when the product has protected content and this copy is activated. */
+  protected?: SealedValues;
   license_id: string;
   product_id: string;
   tier_id: string;
@@ -213,6 +218,8 @@ interface Saved {
   beta_allowed: boolean | null;
   /** The key is floating: with no seat held (after release(), or when all were taken), check() takes one. */
   floating?: boolean;
+  /** This copy's own secret (32 bytes, base64url), sent with each activation and check. Protected content is sealed with it. */
+  device_secret?: string;
 }
 
 const empty = (): Saved => ({ v: 1, license_key: null, instance_id: null, payload: null, signature: null, latest_seen: null, beta: false, beta_allowed: null });
@@ -235,6 +242,16 @@ export function verifySignature(payload: string, signature: string, publicKeys: 
     } catch { /* try the next key */ }
   }
   return false;
+}
+
+/** Opens protected content: ChaCha20-Poly1305 with the copy's secret, bound to its instance ID. */
+export function openSealed(secret: string, instanceId: string, sealed: SealedValues): string {
+  const key = b64urlToBuf(secret), nonce = b64urlToBuf(sealed.nonce), data = b64urlToBuf(sealed.data);
+  if (sealed.alg !== "chacha20-poly1305" || key.length !== 32 || nonce.length !== 12 || data.length < 16) throw new Error("bad sealed values");
+  const d = createDecipheriv("chacha20-poly1305", key, nonce, { authTagLength: 16 });
+  d.setAAD(Buffer.from(instanceId, "utf8"), { plaintextLength: data.length - 16 });
+  d.setAuthTag(data.subarray(data.length - 16));
+  return Buffer.concat([d.update(data.subarray(0, data.length - 16)), d.final()]).toString("utf8");
 }
 
 export function decodePayload(payload: string): SignedLicense | null {
@@ -328,6 +345,33 @@ export class Purple {
     return { status: res.status, json };
   }
 
+  /** This copy's secret, made once and kept with the saved state. */
+  private deviceSecret(s: Saved): string {
+    if (!s.device_secret) {
+      const stored = this.load().device_secret;
+      s.device_secret = stored ?? randomBytes(32).toString("base64url");
+      if (!stored) this.save({ ...this.load(), device_secret: s.device_secret });
+    }
+    return s.device_secret;
+  }
+
+  /**
+   * Protected content: values the seller set in purple, sent only to activated copies and sealed for this computer.
+   * Empty when the license isn't valid right now (offline checks included), or there's nothing protected.
+   */
+  protectedValues(): Record<string, string> {
+    const st = this.status();
+    const sealed = st.valid ? st.license?.protected : undefined;
+    const s = this.load();
+    if (!sealed || !s.device_secret || !s.instance_id) return {};
+    try { return JSON.parse(openSealed(s.device_secret, s.instance_id, sealed)) as Record<string, string>; } catch { return {}; }
+  }
+
+  /** One protected value by name, or null. */
+  protectedValue(name: string): string | null {
+    return this.protectedValues()[name] ?? null;
+  }
+
   /** Read the saved reply and decide, without the network. */
   status(): LicenseState {
     const s = this.load();
@@ -364,6 +408,7 @@ export class Purple {
     if (this.options.appReleasedAt) body.app_released_at = this.options.appReleasedAt;
     if (kind === "activate") { body.instance_name = this.options.deviceName; body.fingerprint = this.deviceId(); }
     else body.instance_id = s.instance_id ?? "";
+    if (kind !== "deactivate") body.device_secret = this.deviceSecret(s);
     try { return { ...(await this.post(`/v1/licenses/${kind}`, body)) }; }
     catch { return { unreachable: true }; }
   }

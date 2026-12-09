@@ -102,6 +102,27 @@ unless `NO_PROXY` covers the address, then the computer's own proxy setting on W
 (`localhost`) is never reached through a proxy. Every request goes to one address for IT to allow: `api.usepurple.dev`,
 or your own domain, over HTTPS on port 443.
 
+## Protected content
+
+Values your app needs to work fully, kept in purple (Products, Protected content) instead of inside the app: a settings
+blob, feature switches, the key to a premium file. purple sends them only to an activated copy, sealed for that one
+computer, so a copy patched to say it's activated has nothing to open, and a saved reply copied to another computer
+can't be opened there. Every SDK handles the sealing and keeps working offline with the last reply.
+
+| SDK | Read one value |
+| --- | --- |
+| Node / Electron | `purple.protectedValue("presets_key")` |
+| Python | `purple.protected_value("presets_key")` |
+| Rust | `purple.protected_value("presets_key")` |
+| Swift | `purple.protectedValue("presets_key")` |
+| .NET / Unity | `client.ProtectedValue("presets_key")` |
+| C / C++ | `purple_protected_value(p, "presets_key", buf, sizeof buf)` / `client.protected_value("presets_key")` |
+| Unreal | `ProtectedValue("presets_key")` on the purple subsystem |
+
+The value is empty (null, None, nil) until a key is activated, and again whenever the license stops being valid. Use it
+for something the app genuinely needs, not just as a yes/no, so a patched copy is missing real parts rather than one
+check. Lilac plan and up.
+
 ## Merged products
 
 If you merge products in purple (for example one product per paid tier, merged into one product with tiers), apps

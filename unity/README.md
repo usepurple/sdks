@@ -42,3 +42,12 @@ if (!state.Valid) licenseScreen.Show(state.Reason, state.Message);
 
 See `../README.md` for how every purple SDK behaves, and `../dotnet/README.md` for the whole API. MIT License.
 Copyright (c) 2026 Fuse Labs.
+
+## Protected content
+
+Values you keep in purple (Products, Protected content) instead of inside the app, sent only to activated copies and
+sealed for that computer. A copy patched to say it's activated gets nothing to open. Lilac plan and up.
+
+```csharp
+var presetsKey = client.ProtectedValue("presets_key"); // null until a key is active
+```

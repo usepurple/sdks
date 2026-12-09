@@ -229,6 +229,58 @@ namespace UsePurple
         // ---------------------------------------------------------------------------------------------------------
         // Signatures and the device
 
+        /// <summary>This copy's secret, made once and kept with the saved state.</summary>
+        string DeviceSecret()
+        {
+            lock (gate)
+            {
+                var s = Load();
+                if (s.DeviceSecret != null) return s.DeviceSecret;
+                var b = new byte[32];
+                using (var rng = RandomNumberGenerator.Create()) rng.GetBytes(b);
+                s.DeviceSecret = Convert.ToBase64String(b).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+                Save(s);
+                return s.DeviceSecret;
+            }
+        }
+
+        /// <summary>Opens protected content: ChaCha20-Poly1305 with the copy's secret, bound to its instance ID. Null if it doesn't open.</summary>
+        public static string? OpenSealed(string deviceSecret, string instanceId, IReadOnlyDictionary<string, object?> sealedValues)
+        {
+            if (!(sealedValues.TryGetValue("alg", out var alg) && alg as string == "chacha20-poly1305")) return null;
+            sealedValues.TryGetValue("nonce", out var n); sealedValues.TryGetValue("data", out var d);
+            return n is string ns && d is string ds ? OpenSealed(deviceSecret, instanceId, ns, ds) : null;
+        }
+
+        /// <summary>The same, from the sealed values' nonce and data (base64url).</summary>
+        public static string? OpenSealed(string deviceSecret, string instanceId, string nonceB64Url, string dataB64Url)
+        {
+            byte[]? key = FromBase64(deviceSecret), nonce = FromBase64(nonceB64Url), data = FromBase64(dataB64Url);
+            if (key == null || nonce == null || data == null) return null;
+            var plain = ChaChaPoly.Open(key, nonce, data, Encoding.UTF8.GetBytes(instanceId));
+            return plain == null ? null : Encoding.UTF8.GetString(plain);
+        }
+
+        /// <summary>
+        /// Protected content: values the seller set in purple, sent only to activated copies and sealed for this computer.
+        /// Empty when the license isn't valid right now (offline checks included), or nothing is protected.
+        /// </summary>
+        public IReadOnlyDictionary<string, string> ProtectedValues()
+        {
+            var result = new Dictionary<string, string>();
+            var st = Status();
+            if (!st.Valid || st.License == null || !st.License.Raw.TryGetValue("protected", out var p) || !(p is Dictionary<string, object?> sealedValues)) return result;
+            var s = Load();
+            if (s.DeviceSecret == null || s.InstanceId == null) return result;
+            var text = OpenSealed(s.DeviceSecret, s.InstanceId, sealedValues);
+            if (text == null) return result;
+            try { if (Json.Parse(text) is Dictionary<string, object?> j) foreach (var kv in j) if (kv.Value is string v) result[kv.Key] = v; } catch { }
+            return result;
+        }
+
+        /// <summary>One protected value by name, or null.</summary>
+        public string? ProtectedValue(string name) => ProtectedValues().TryGetValue(name, out var v) ? v : null;
+
         static byte[]? FromBase64(string s)
         {
             try
@@ -323,6 +375,8 @@ namespace UsePurple
             public bool Trial;
             /// <summary>The key is floating: with no seat held (after ReleaseAsync, or when all were taken), CheckAsync takes one.</summary>
             public bool Floating;
+            /// <summary>This copy's own secret (32 bytes, base64url), sent with each activation and check. Protected content is sealed with it.</summary>
+            public string? DeviceSecret;
         }
 
         Saved Load()
@@ -338,6 +392,7 @@ namespace UsePurple
                 s.Payload = Json.Str(j, "payload"); s.Signature = Json.Str(j, "signature");
                 s.LatestSeen = SignedLicense.Date(Json.Str(j, "latest_seen"));
                 s.Beta = Json.True(j, "beta"); s.BetaAllowed = Json.Bool(j, "beta_allowed"); s.Trial = Json.True(j, "trial"); s.Floating = Json.True(j, "floating");
+                s.DeviceSecret = Json.Str(j, "device_secret");
             }
             catch { }
             return s;
@@ -355,6 +410,9 @@ namespace UsePurple
             sb.Append(",\"beta_allowed\":").Append(s.BetaAllowed == null ? "null" : s.BetaAllowed.Value ? "true" : "false");
             if (s.Trial) sb.Append(",\"trial\":true");
             if (s.Floating) sb.Append(",\"floating\":true");
+            // The copy's secret outlives every other change to the saved state (a new Saved keeps the stored one).
+            var secret = s.DeviceSecret ?? Load().DeviceSecret;
+            if (secret != null) sb.Append(",\"device_secret\":").Append(Json.Quote(secret));
             store.Write(sb.Append('}').ToString());
         }
 
@@ -513,6 +571,7 @@ namespace UsePurple
                 sb.Append(",\"fingerprint\":").Append(Json.Quote(DeviceId));
             }
             else sb.Append(",\"instance_id\":").Append(Json.Quote(s.InstanceId ?? ""));
+            if (kind != "deactivate") sb.Append(",\"device_secret\":").Append(Json.Quote(DeviceSecret()));
             sb.Append('}');
             try
             {

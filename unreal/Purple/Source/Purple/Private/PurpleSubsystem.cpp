@@ -103,6 +103,16 @@ FString UPurpleSubsystem::ManagedKey() const
 	return purple_managed_key(Handle->P, Key, sizeof Key) ? Str(Key) : FString();
 }
 
+FString UPurpleSubsystem::ProtectedValue(const FString& Name) const
+{
+	if (!Handle) return FString();
+	FScopeLock L(&Handle->Lock);
+	TArray<char> Out;
+	Out.SetNumZeroed(64 * 1024 + 1);
+	const long N = purple_protected_value(Handle->P, TCHAR_TO_UTF8(*Name), Out.GetData(), Out.Num());
+	return N > 0 ? Str(Out.GetData()) : FString();
+}
+
 FString UPurpleSubsystem::DeviceId() const
 {
 	if (!Handle) return FString();

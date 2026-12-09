@@ -79,3 +79,12 @@ cmake -S . -B build && cmake --build build && ./build/purple_cpp_test ../testdat
 
 `PURPLE_FIXTURE=fixture.json` also runs the live tests against a local purple. See `../README.md` for how every purple
 SDK behaves.
+
+## Protected content
+
+Values you keep in purple (Products, Protected content) instead of inside the app, sent only to activated copies and
+sealed for that computer. A copy patched to say it's activated gets nothing to open. Lilac plan and up.
+
+```cpp
+if (auto presets_key = client.protected_value("presets_key")) { /* use *presets_key */ }
+```

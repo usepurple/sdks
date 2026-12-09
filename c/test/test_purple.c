@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 void purple_test_set_now(purple_t *p, long long unix_seconds);
 
@@ -288,13 +289,61 @@ static void business_live(const char *fixture, const char *proxy) {
     pj_free(f); free(text);
 }
 
+/* Protected content: the shared vector opens; another instance or a changed byte doesn't. */
+static void protected_vector(const char *dir) {
+    char path[1024], out[512], *text, *bad;
+    pj *v;
+    const pj *sealed;
+    long n;
+    snprintf(path, sizeof path, "%s/protected.json", dir);
+    text = slurp(path);
+    v = pj_parse(text);
+    CHECK(v != NULL, "protected.json parses");
+    if (!v) return;
+    sealed = pj_get(v, "sealed");
+    n = purple_open_sealed(pj_str(v, "device_secret"), pj_str(v, "instance_id"), pj_str(sealed, "nonce"), pj_str(sealed, "data"), out, sizeof out);
+    CHECK(n > 0 && !strcmp(out, pj_str(v, "plaintext")), "protected vector opens (%ld)", n);
+    CHECK(purple_open_sealed(pj_str(v, "device_secret"), "another-instance", pj_str(sealed, "nonce"), pj_str(sealed, "data"), out, sizeof out) == -1, "another instance can't open it");
+    bad = strdup(pj_str(sealed, "data")); bad[3] = bad[3] == 'A' ? 'B' : 'A';
+    CHECK(purple_open_sealed(pj_str(v, "device_secret"), pj_str(v, "instance_id"), pj_str(sealed, "nonce"), bad, out, sizeof out) == -1, "a changed byte is refused");
+    free(bad); pj_free(v); free(text);
+}
+
+/* Protected content against a local purple (PURPLE_PROTECTED names /tmp/e2e/protfix.json). */
+static void protected_live(const char *fixture) {
+    char *text = slurp(fixture), out[256];
+    pj *f = pj_parse(text);
+    purple_config c;
+    purple_t *p;
+    char err[256], store[256];
+    const char *keys[1];
+    if (!f) return;
+    memset(&c, 0, sizeof c);
+    keys[0] = pj_str(f, "publicKey");
+    snprintf(store, sizeof store, "/tmp/purple-c-prot-%ld.json", (long)time(NULL));
+    c.product_id = pj_str(f, "productId"); c.public_keys = keys; c.public_key_count = 1; c.app_version = "1.0.0";
+    c.api_base = pj_str(f, "api"); c.store_path = store; c.machine_id = "c-prot";
+    p = purple_new(&c, err, sizeof err);
+    CHECK(p != NULL, "client (%s)", err);
+    if (!p) return;
+    CHECK(purple_protected_value(p, "presets_key", out, sizeof out) == 0, "nothing before activating");
+    CHECK(purple_activate(p, getenv("PURPLE_PROTECTED_KEY")).valid, "activate");
+    CHECK(purple_protected_value(p, "presets_key", out, sizeof out) == 8 && !strcmp(out, "crumb-42"), "protected value opens (%s)", out);
+    CHECK(purple_protected_value(p, "max_slices", out, sizeof out) == 1 && !strcmp(out, "4"), "tier value wins");
+    CHECK(purple_protected_value(p, "presets_key", out, 4) == -1, "too small a buffer says so");
+    CHECK(purple_check(p).valid && purple_protected_value(p, "presets_key", out, sizeof out) == 8, "still there after a check");
+    purple_free(p); pj_free(f); free(text);
+}
+
 int main(int argc, char **argv) {
     const char *dir = argc > 1 ? argv[1] : "../testdata";
     const char *fixture = getenv("PURPLE_FIXTURE");
     sha_vectors();
     shared_vectors(dir);
+    protected_vector(dir);
     managed();
     if (fixture) live(fixture);
+    if (getenv("PURPLE_PROTECTED")) protected_live(getenv("PURPLE_PROTECTED"));
     if (fixture && getenv("PURPLE_TEST_PROXY")) business_live(fixture, getenv("PURPLE_TEST_PROXY"));
     if (getenv("PURPLE_FLOAT")) floating(getenv("PURPLE_FLOAT"));
     printf("%d/%d checks passed\n", checks - failures, checks);

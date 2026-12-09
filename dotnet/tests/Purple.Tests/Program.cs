@@ -181,5 +181,23 @@ if (Environment.GetEnvironmentVariable("PURPLE_FLOAT") is string fl && fl.Split(
     await fa.ReleaseAsync();
 }
 
+// Protected content: the shared vector, then (PURPLE_PROTECTED, PURPLE_PROTECTED_KEY) a live activation.
+{
+    var pv = JsonDocument.Parse(File.ReadAllText(Path.Combine(dir, "protected.json"))).RootElement;
+    var sv = pv.GetProperty("sealed");
+    Check(PurpleClient.OpenSealed(S(pv, "device_secret"), S(pv, "instance_id"), S(sv, "nonce"), S(sv, "data")) == S(pv, "plaintext"), "protected vector opens");
+    Check(PurpleClient.OpenSealed(S(pv, "device_secret"), "another-instance", S(sv, "nonce"), S(sv, "data")) == null, "another instance can't open it");
+    Check(PurpleClient.OpenSealed(S(pv, "device_secret"), S(pv, "instance_id"), S(sv, "nonce"), "AAAA" + S(sv, "data").Substring(4)) == null, "a changed byte is refused");
+}
+if (Environment.GetEnvironmentVariable("PURPLE_PROTECTED") is string pf && Environment.GetEnvironmentVariable("PURPLE_PROTECTED_KEY") is string pk)
+{
+    var f = JsonDocument.Parse(File.ReadAllText(pf)).RootElement;
+    var pc = new PurpleClient(new PurpleOptions { ProductId = S(f, "productId"), PublicKeys = new[] { S(f, "publicKey") }, AppVersion = "1.0.0", Store = new MemoryStore(), MachineId = "cs-prot", ApiBase = S(f, "api") });
+    Check(pc.ProtectedValue("presets_key") == null, "nothing before activating");
+    Check((await pc.ActivateAsync(pk)).Valid, "activate");
+    Check(pc.ProtectedValue("presets_key") == "crumb-42" && pc.ProtectedValue("max_slices") == "4", "protected values open");
+    Check((await pc.CheckAsync()).Valid && pc.ProtectedValues().Count == 2, "still there after a check");
+}
+
 Console.WriteLine($"{checks - failures}/{checks} checks passed");
 return failures == 0 ? 0 : 1;

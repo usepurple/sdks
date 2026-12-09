@@ -204,6 +204,26 @@ public:
     /// managed preferences (key LicenseKey); Windows' HKLM, then HKCU, SOFTWARE\Policies\<vendor>\<app_name>, value
     /// LicenseKey; the PURPLE_LICENSE_KEY environment variable; a <product_id>.license-key file next to the saved state,
     /// then in /etc/purple (Mac and Linux) or %ProgramData%\purple (Windows). check() activates it silently.
+    /// Protected content: values the seller set in purple, sent only to activated copies and sealed for this computer.
+    /// nullopt when there's no such value, or the license isn't valid right now (offline checks included).
+    std::optional<std::string> protected_value(const std::string& name) {
+        if (!p_) return std::nullopt;
+        std::string out(64 * 1024 + 1, '\0');
+        long n = purple_protected_value(p_.get(), name.c_str(), out.data(), out.size());
+        if (n <= 0) return std::nullopt;
+        out.resize(static_cast<size_t>(n));
+        return out;
+    }
+    /// Every protected value, as one JSON object ("{}" when there are none).
+    std::string protected_values() {
+        if (!p_) return "{}";
+        std::string out(64 * 1024 + 1, '\0');
+        long n = purple_protected_values(p_.get(), out.data(), out.size());
+        if (n <= 0) return "{}";
+        out.resize(static_cast<size_t>(n));
+        return out;
+    }
+
     std::optional<std::string> managed_key() {
         char key[256];
         if (!p_ || !purple_managed_key(p_.get(), key, sizeof key)) return std::nullopt;

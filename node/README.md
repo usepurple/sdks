@@ -38,3 +38,13 @@ if it isn't the app's own. `managedKey: false` turns this off, and `purple.manag
 
 Run the main process side (`check`, `activate`) in Electron's main process, not a renderer. `npm test` runs the tests;
 see `../README.md` for how every purple SDK behaves.
+
+## Protected content
+
+Values you keep in purple (Products, Protected content) instead of inside the app, sent only to activated copies and
+sealed for that computer. A copy patched to say it's activated gets nothing to open. Lilac plan and up.
+
+```js
+const presetsKey = purple.protectedValue("presets_key"); // null until a key is active
+const all = purple.protectedValues();
+```

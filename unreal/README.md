@@ -47,3 +47,12 @@ Changed** to hear about every change, including automatic check-ins.
 
 The C library inside (`Source/Purple/Private/purple_c`) is a copy of `../c`, refreshed for each release. See
 `../README.md` for how every purple SDK behaves. MIT License. Copyright (c) 2026 Fuse Labs.
+
+## Protected content
+
+Values you keep in purple (Products, Protected content) instead of inside the app, sent only to activated copies and
+sealed for that computer. A copy patched to say it's activated gets nothing to open. Lilac plan and up.
+
+```cpp
+const FString PresetsKey = GetGameInstance()->GetSubsystem<UPurpleSubsystem>()->ProtectedValue(TEXT("presets_key"));
+```

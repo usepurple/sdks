@@ -9,6 +9,6 @@ let package = Package(
     targets: [
         .target(name: "Purple", path: "Sources/Purple"),
         .testTarget(name: "PurpleTests", dependencies: ["Purple"], path: "Tests/PurpleTests",
-                    resources: [.copy("vectors.json")]),
+                    resources: [.copy("vectors.json"), .copy("protected.json")]),
     ]
 )

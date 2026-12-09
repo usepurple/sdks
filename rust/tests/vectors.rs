@@ -113,3 +113,12 @@ fn reason_names() {
     assert_eq!(Reason::OfflineTooLong.as_str(), "offline_too_long");
     assert_eq!(serde_json::to_string(&Reason::NoSeats).unwrap(), "\"no_seats\"");
 }
+
+#[test]
+fn protected_content_vector() {
+    let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../testdata/protected.json")).unwrap()).unwrap();
+    let secret = v["device_secret"].as_str().unwrap();
+    let inst = v["instance_id"].as_str().unwrap();
+    assert_eq!(usepurple::open_sealed(secret, inst, &v["sealed"]).unwrap(), v["plaintext"].as_str().unwrap());
+    assert!(usepurple::open_sealed(secret, "another-instance", &v["sealed"]).is_err());
+}
