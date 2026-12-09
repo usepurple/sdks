@@ -41,6 +41,9 @@ Changed** to hear about every change, including automatic check-ins.
   `ValidUntil`.
 - Floating keys check in on their own while the game runs and give their seat back when the game quits.
 - Copies sold on Steam or another store with its own licensing can skip purple's check there.
+- Business deployment: IT can set the key for every computer (see `../README.md`), and Check activates it silently.
+  On Windows the registry path is `HKLM\SOFTWARE\Policies\<Company Name>\<Project Name>`, from Project Settings,
+  Description. Configure's Proxy input names a proxy, or `none` for none.
 
 The C library inside (`Source/Purple/Private/purple_c`) is a copy of `../c`, refreshed for each release. See
 `../README.md` for how every purple SDK behaves. MIT License. Copyright (c) 2026 Fuse Labs.

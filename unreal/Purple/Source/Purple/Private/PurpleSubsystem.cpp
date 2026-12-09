@@ -2,6 +2,7 @@
 
 #include "Async/Async.h"
 #include "Engine/GameInstance.h"
+#include "GeneralProjectSettings.h"
 #include "HAL/CriticalSection.h"
 #include "Misc/Paths.h"
 #include "Misc/ScopeLock.h"
@@ -49,10 +50,12 @@ static FPurpleState ToState(const purple_state& S)
 	return R;
 }
 
-bool UPurpleSubsystem::Configure(const FString& ProductId, const TArray<FString>& PublicKeys, const FString& AppVersion, const FString& ApiBase)
+bool UPurpleSubsystem::Configure(const FString& ProductId, const TArray<FString>& PublicKeys, const FString& AppVersion, const FString& ApiBase, const FString& Proxy)
 {
 	// UTF-8 copies that live until purple_new has copied them.
-	const FTCHARToUTF8 Product(*ProductId), Version(*AppVersion), Api(*ApiBase);
+	const FTCHARToUTF8 Product(*ProductId), Version(*AppVersion), Api(*ApiBase), ProxyU(*Proxy);
+	const UGeneralProjectSettings* Project = GetDefault<UGeneralProjectSettings>();
+	const FTCHARToUTF8 Vendor(*Project->CompanyName), AppName(*Project->ProjectName);
 	const FString StorePath = FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("purple-license.json"));
 	const FTCHARToUTF8 Store(*StorePath);
 	TArray<TArray<char>> KeyBytes;
@@ -75,6 +78,9 @@ bool UPurpleSubsystem::Configure(const FString& ProductId, const TArray<FString>
 	C.app_version = reinterpret_cast<const char*>(Version.Get());
 	C.api_base = ApiBase.IsEmpty() ? nullptr : reinterpret_cast<const char*>(Api.Get());
 	C.store_path = reinterpret_cast<const char*>(Store.Get());
+	C.vendor = Project->CompanyName.IsEmpty() ? nullptr : reinterpret_cast<const char*>(Vendor.Get());
+	C.app_name = Project->ProjectName.IsEmpty() ? nullptr : reinterpret_cast<const char*>(AppName.Get());
+	C.proxy = Proxy.IsEmpty() ? nullptr : reinterpret_cast<const char*>(ProxyU.Get());
 	char Err[256] = {0};
 	purple_t* P = purple_new(&C, Err, sizeof Err);
 	if (!P)
@@ -88,6 +94,14 @@ bool UPurpleSubsystem::Configure(const FString& ProductId, const TArray<FString>
 }
 
 bool UPurpleSubsystem::IsConfigured() const { return Handle.IsValid(); }
+
+FString UPurpleSubsystem::ManagedKey() const
+{
+	if (!Handle) return FString();
+	FScopeLock L(&Handle->Lock);
+	char Key[256] = {0};
+	return purple_managed_key(Handle->P, Key, sizeof Key) ? Str(Key) : FString();
+}
 
 FString UPurpleSubsystem::DeviceId() const
 {

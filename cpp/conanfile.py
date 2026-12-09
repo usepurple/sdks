@@ -49,6 +49,6 @@ class PurpleConan(ConanFile):
         self.cpp_info.set_property("cmake_target_name", "purple::purple")
         self.cpp_info.libs = ["purple"]
         if self.settings.os == "Macos":
-            self.cpp_info.frameworks = ["IOKit", "CoreFoundation"]
+            self.cpp_info.frameworks = ["IOKit", "CoreFoundation", "CFNetwork"]
         elif self.settings.os == "Windows":
             self.cpp_info.system_libs = ["advapi32"]

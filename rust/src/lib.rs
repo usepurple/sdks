@@ -30,6 +30,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+mod business;
+pub use business::{managed_license_key, proxy_for, ManagedKeyPlaces};
+
 /// This crate's version, sent to purple in the User-Agent.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const DEFAULT_API: &str = "https://api.usepurple.dev";
@@ -355,6 +358,30 @@ pub struct Config {
     pub timeout: Duration,
     /// For tests: the current time.
     pub clock: Option<Arc<dyn Fn() -> SystemTime + Send + Sync>>,
+    /// Business deployment: a key IT sets is used when the app has none, or a different one. Default true. See
+    /// [`managed_license_key`] for where IT can set it.
+    pub managed_key: bool,
+    /// Mac: the app's bundle ID, whose managed preferences (a configuration profile) can set LicenseKey.
+    pub bundle_id: Option<String>,
+    /// Windows: HKLM\SOFTWARE\Policies\<vendor>\<app_name>, whose LicenseKey value IT can set.
+    pub vendor: Option<String>,
+    pub app_name: Option<String>,
+    /// The proxy: [`Proxy::System`] (default: HTTPS_PROXY and NO_PROXY, then the computer's setting on Windows and
+    /// Mac), [`Proxy::None`], or [`Proxy::Url`].
+    pub proxy: Proxy,
+    state_dir: Option<PathBuf>,
+}
+
+/// Which proxy purple's requests go through.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum Proxy {
+    /// HTTPS_PROXY and NO_PROXY, then the computer's own proxy setting (Windows and Mac).
+    #[default]
+    System,
+    /// Always connect directly.
+    None,
+    /// This proxy, like "http://proxy.corp:3128" (user:password@ if it needs one).
+    Url(String),
 }
 
 impl Config {
@@ -370,13 +397,31 @@ impl Config {
             machine_id: None,
             timeout: Duration::from_secs(10),
             clock: None,
+            managed_key: true,
+            bundle_id: None,
+            vendor: None,
+            app_name: None,
+            proxy: Proxy::System,
+            state_dir: None,
         }
     }
+    /// Business deployment on a Mac: the app's bundle ID, whose managed preferences can set LicenseKey.
+    pub fn bundle_id(mut self, id: impl Into<String>) -> Self { self.bundle_id = Some(id.into()); self }
+    /// Business deployment on Windows: HKLM\SOFTWARE\Policies\<vendor>\<app_name>, value LicenseKey.
+    pub fn policy(mut self, vendor: impl Into<String>, app_name: impl Into<String>) -> Self { self.vendor = Some(vendor.into()); self.app_name = Some(app_name.into()); self }
+    /// Turn off reading a key set by IT.
+    pub fn managed_key(mut self, on: bool) -> Self { self.managed_key = on; self }
+    pub fn proxy(mut self, proxy: Proxy) -> Self { self.proxy = proxy; self }
     pub fn api_base(mut self, url: impl Into<String>) -> Self { self.api_base = url.into(); self }
     pub fn device_name(mut self, name: impl Into<String>) -> Self { self.device_name = name.into(); self }
     pub fn app_released_at(mut self, iso: impl Into<String>) -> Self { self.app_released_at = Some(iso.into()); self }
     /// Save to this file instead of the default.
-    pub fn store_path(mut self, path: impl Into<PathBuf>) -> Self { self.store = Some(Arc::new(FileStore::new(path))); self }
+    pub fn store_path(mut self, path: impl Into<PathBuf>) -> Self {
+        let path = path.into();
+        self.state_dir = path.parent().map(Path::to_path_buf);
+        self.store = Some(Arc::new(FileStore::new(path)));
+        self
+    }
     pub fn store(mut self, store: impl Store + 'static) -> Self { self.store = Some(Arc::new(store)); self }
     pub fn timeout(mut self, timeout: Duration) -> Self { self.timeout = timeout; self }
     pub fn machine_id(mut self, id: impl Into<String>) -> Self { self.machine_id = Some(id.into()); self }
@@ -542,6 +587,21 @@ fn from_ms(ms: i64) -> SystemTime {
 // ---------------------------------------------------------------------------------------------------------------------
 // The client
 
+/// An HTTP agent that reaches `url` through the configured proxy.
+fn agent_for(cfg: &Config, url: &str, timeout: Option<Duration>) -> Result<ureq::Agent, Error> {
+    let mut b = ureq::AgentBuilder::new().user_agent(&format!("purple-rust/{VERSION}"));
+    if let Some(t) = timeout { b = b.timeout(t); }
+    let proxy = match &cfg.proxy {
+        Proxy::None => None,
+        Proxy::Url(u) => Some(u.clone()),
+        Proxy::System => proxy_for(url),
+    };
+    if let Some(p) = proxy {
+        b = b.proxy(ureq::Proxy::new(&p).map_err(|e| Error(format!("purple: the proxy {p} isn't usable ({e}).")))?);
+    }
+    Ok(b.build())
+}
+
 struct Inner {
     cfg: Config,
     store: Arc<dyn Store>,
@@ -578,12 +638,24 @@ impl Purple {
         if config.app_version.trim().is_empty() { return Err(Error("purple: app_version is required.".into())); }
         let mut cfg = config;
         cfg.api_base = cfg.api_base.trim_end_matches('/').to_string();
+        if cfg.store.is_none() {
+            cfg.state_dir = default_store_path(&cfg.product_id).parent().map(Path::to_path_buf);
+        }
         let store: Arc<dyn Store> = cfg.store.clone().unwrap_or_else(|| Arc::new(FileStore::new(default_store_path(&cfg.product_id))));
-        let agent = ureq::AgentBuilder::new().timeout(cfg.timeout).user_agent(&format!("purple-rust/{VERSION}")).build();
+        let agent = agent_for(&cfg, &cfg.api_base, Some(cfg.timeout))?;
         Ok(Purple { inner: Arc::new(Inner { cfg, store, device: OnceLock::new(), agent, lock: Mutex::new(()) }) })
     }
 
     pub fn config(&self) -> &Config { &self.inner.cfg }
+
+    /// The license key IT set for this app on this computer (business deployment), or None.
+    pub fn managed_key(&self) -> Option<String> {
+        let c = &self.inner.cfg;
+        if !c.managed_key { return None; }
+        managed_license_key(&ManagedKeyPlaces {
+            product_id: &c.product_id, bundle_id: c.bundle_id.as_deref(), vendor: c.vendor.as_deref(), app_name: c.app_name.as_deref(), state_dir: c.state_dir.as_deref(),
+        })
+    }
 
     /// This computer's fingerprint: 64 hex characters, the same in every purple SDK.
     pub fn device_id(&self) -> String {
@@ -747,6 +819,15 @@ impl Purple {
     pub fn check(&self) -> LicenseState {
         let _g = self.inner.lock.lock().unwrap();
         let mut st = self.load();
+        // Business deployment: a key IT set wins, and is activated silently the first time it's seen.
+        if let Some(managed) = self.managed_key() {
+            if st.license_key.as_deref() != Some(managed.as_str()) {
+                let r = self.activate_once(&managed);
+                // If IT's key doesn't work, the key the app already has carries on.
+                if r.valid || st.license_key.is_none() { return r; }
+                st = self.load();
+            }
+        }
         if st.license_key.is_none() && st.trial {
             drop(_g);
             return self.start_trial();
@@ -983,7 +1064,7 @@ impl Purple {
     pub fn download_update(&self, update: &Update, path: impl AsRef<Path>, mut on_progress: impl FnMut(u64, u64)) -> Result<PathBuf, Error> {
         let path = path.as_ref();
         let Some(file) = &update.file else { return Err(Error("purple: this update has no file to download; open its page_url instead.".into())) };
-        let agent = ureq::AgentBuilder::new().user_agent(&format!("purple-rust/{VERSION}")).build();
+        let agent = agent_for(&self.inner.cfg, &file.url, None)?;
         let resp = agent.get(&file.url).call().map_err(|e| Error(format!("purple: the download failed ({e}).")))?;
         if let Some(dir) = path.parent() { let _ = fs::create_dir_all(dir); }
         let mut out = fs::File::create(path).map_err(|e| Error(format!("purple: couldn't write the download ({e}).")))?;

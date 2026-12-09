@@ -39,6 +39,7 @@ __version__ = "1.0.0"
 __all__ = [
     "Purple", "LicenseState", "License", "Reason", "Outcome", "Update", "UpdateFile", "UpdateCheck",
     "Store", "FileStore", "MemoryStore", "verify_signature", "decode_payload", "device_id_for", "raw_machine_id",
+    "managed_license_key",
 ]
 
 DEFAULT_API = "https://api.usepurple.dev"
@@ -309,6 +310,62 @@ def raw_machine_id() -> str:
     return f"host:{socket.gethostname()}"
 
 
+# --------------------------------------------------------------------------------------------------------------------
+# Business deployment: a key set by IT. The same places, in the same order, in every purple SDK.
+
+def _clean_key(v: Any) -> Optional[str]:
+    t = str(v or "").strip()
+    return t if 4 <= len(t) <= 200 and not re.search(r"\s", t) else None
+
+
+def managed_license_key(product_id: str, *, bundle_id: Optional[str] = None, vendor: Optional[str] = None,
+                        app_name: Optional[str] = None, state_dir: "Optional[str | os.PathLike[str]]" = None) -> Optional[str]:
+    """The license key IT set for this app on this computer, or None. The first of: the Mac's managed preferences for
+    `bundle_id` (key LicenseKey); Windows' HKLM, then HKCU, SOFTWARE\\Policies\\<vendor>\\<app_name> (value LicenseKey);
+    the PURPLE_LICENSE_KEY environment variable; a <product_id>.license-key file in `state_dir`, then in /etc/purple
+    (Mac and Linux) or %ProgramData%\\purple (Windows)."""
+    if sys.platform == "darwin" and bundle_id:
+        import plistlib
+        try:
+            user = os.environ.get("USER") or Path.home().name
+        except Exception:
+            user = ""
+        for p in ([Path("/Library/Managed Preferences") / user / f"{bundle_id}.plist"] if user else []) + [Path("/Library/Managed Preferences") / f"{bundle_id}.plist"]:
+            try:
+                with open(p, "rb") as f:
+                    v = _clean_key(plistlib.load(f).get("LicenseKey"))
+                if v:
+                    return v
+            except Exception:
+                pass
+    if sys.platform == "win32" and vendor and app_name:
+        try:
+            import winreg  # type: ignore
+            for hive in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+                try:
+                    with winreg.OpenKey(hive, f"SOFTWARE\\Policies\\{vendor}\\{app_name}") as k:
+                        v = _clean_key(winreg.QueryValueEx(k, "LicenseKey")[0])
+                    if v:
+                        return v
+                except OSError:
+                    pass
+        except ImportError:
+            pass
+    v = _clean_key(os.environ.get("PURPLE_LICENSE_KEY"))
+    if v:
+        return v
+    name = re.sub(r"[^\w.-]", "_", product_id) + ".license-key"
+    system = Path(os.environ.get("ProgramData") or "C:\\ProgramData") / "purple" if sys.platform == "win32" else Path("/etc/purple")
+    for d in ([Path(state_dir)] if state_dir else []) + [system]:
+        try:
+            v = _clean_key((d / name).read_text("utf-8"))
+            if v:
+                return v
+        except OSError:
+            pass
+    return None
+
+
 def _parse_time(s: Optional[str]) -> Optional[int]:
     """Milliseconds since 1970 for an ISO 8601 time."""
     if not s:
@@ -347,6 +404,11 @@ class Purple:
         timeout: float = 10.0,
         machine_id: Optional[str] = None,
         now: Optional[Callable[[], _dt.datetime]] = None,
+        managed_key: bool = True,
+        bundle_id: Optional[str] = None,
+        vendor: Optional[str] = None,
+        app_name: Optional[str] = None,
+        proxy: "Optional[str | bool]" = None,
     ) -> None:
         """
         product_id: from the product's page in the dashboard.
@@ -358,6 +420,10 @@ class Purple:
         store / store_path: where to save the key and the last reply. Default a file in the user's app-data folder.
         timeout: seconds to wait for purple before using the saved reply.
         machine_id, now: for tests.
+        managed_key: business deployment. A key IT sets is used when the app has none, or a different one; see
+          managed_license_key. bundle_id (Mac), vendor and app_name (Windows) say where IT can set it.
+        proxy: None (default) uses HTTPS_PROXY and NO_PROXY, then the computer's own proxy settings (Windows and Mac).
+          An address like "http://proxy:8080" uses that one; False uses none.
         """
         if not product_id:
             raise ValueError("purple: product_id is required.")
@@ -377,6 +443,22 @@ class Purple:
         self._now = now
         self._device: Optional[str] = None
         self._lock = threading.RLock()
+        self._managed = managed_key
+        self.bundle_id, self.vendor, self.app_name = bundle_id, vendor, app_name
+        if proxy is False:
+            handler = urllib.request.ProxyHandler({})
+        elif isinstance(proxy, str):
+            handler = urllib.request.ProxyHandler({"http": proxy, "https": proxy})
+        else:
+            handler = urllib.request.ProxyHandler()  # the environment, then the system's settings
+        self._opener = urllib.request.build_opener(handler)
+
+    def managed_key(self) -> Optional[str]:
+        """The license key IT set for this app on this computer (business deployment), or None."""
+        if not self._managed:
+            return None
+        state_dir = self.store.path.parent if isinstance(self.store, FileStore) else None
+        return managed_license_key(self.product_id, bundle_id=self.bundle_id, vendor=self.vendor, app_name=self.app_name, state_dir=state_dir)
 
     # ---- basics
 
@@ -413,7 +495,7 @@ class Purple:
             headers["Content-Type"] = "application/json"
         req = urllib.request.Request(url, data=data, method=method, headers=headers)
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as r:
+            with self._opener.open(req, timeout=self.timeout) as r:
                 status, raw = r.status, r.read()
         except urllib.error.HTTPError as e:
             status, raw = e.code, e.read()
@@ -523,6 +605,14 @@ class Purple:
         launch, and for floating keys every license.heartbeat_seconds while the app runs."""
         with self._lock:
             s = self._load()
+            # Business deployment: a key IT set wins, and is activated silently the first time it's seen.
+            managed = self.managed_key()
+            if managed and managed != s.get("license_key"):
+                r = self.activate(managed)
+                # If IT's key doesn't work, the key the app already has carries on.
+                if r.valid or not s.get("license_key"):
+                    return r
+                s = self._load()
             if not s.get("license_key") and s.get("trial"):
                 return self.start_trial()
             if not s.get("license_key"):
@@ -725,7 +815,7 @@ class Purple:
         h = hashlib.sha256()
         got = 0
         req = urllib.request.Request(update.file.url, headers={"User-Agent": f"purple-python/{__version__}"})
-        with urllib.request.urlopen(req, timeout=max(self.timeout, 60)) as r, open(dest, "wb") as out:
+        with self._opener.open(req, timeout=max(self.timeout, 60)) as r, open(dest, "wb") as out:
             while True:
                 chunk = r.read(64 * 1024)
                 if not chunk:

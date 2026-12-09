@@ -230,12 +230,72 @@ static void floating(const char *spec) {
     purple_free(a); purple_free(b); remove(sa); remove(sb);
 }
 
+/* Business deployment: where a key set by IT is found, in order. */
+static void managed(void) {
+    purple_config cfg;
+    purple_t *p;
+    char err[256], key[256];
+    const char *pubk[1] = {"MCowBQYDK2VwAyEAGb9ECWmEzf6FQbrBZ9w7lshQhqowtrbLDFw4rXAxZuE="};
+    memset(&cfg, 0, sizeof cfg);
+    cfg.product_id = "prod_biz"; cfg.public_keys = pubk; cfg.public_key_count = 1; cfg.app_version = "1.0.0";
+    cfg.store_path = "/tmp/purple-c-biz/state.json"; cfg.machine_id = "c-biz";
+    if (system("rm -rf /tmp/purple-c-biz && mkdir -p /tmp/purple-c-biz")) {}
+    unsetenv("PURPLE_LICENSE_KEY");
+    p = purple_new(&cfg, err, sizeof err);
+    CHECK(p && !purple_managed_key(p, key, sizeof key), "no managed key yet");
+    put("/tmp/purple-c-biz/prod_biz.license-key", "  PRPL-FILE-FILE-FILE\n");
+    CHECK(purple_managed_key(p, key, sizeof key) && !strcmp(key, "PRPL-FILE-FILE-FILE"), "file next to the state: %s", key);
+    setenv("PURPLE_LICENSE_KEY", "PRPL-ENVV-ENVV-ENVV", 1);
+    CHECK(purple_managed_key(p, key, sizeof key) && !strcmp(key, "PRPL-ENVV-ENVV-ENVV"), "environment wins over the file: %s", key);
+    setenv("PURPLE_LICENSE_KEY", "has a space", 1);
+    CHECK(purple_managed_key(p, key, sizeof key) && !strcmp(key, "PRPL-FILE-FILE-FILE"), "a malformed key is skipped");
+    purple_free(p);
+    cfg.managed_key_off = 1; p = purple_new(&cfg, err, sizeof err);
+    CHECK(!purple_managed_key(p, key, sizeof key), "turned off");
+    purple_free(p);
+    unsetenv("PURPLE_LICENSE_KEY");
+    if (system("rm -rf /tmp/purple-c-biz")) {}
+}
+
+/* A key set by IT is activated silently on check, through the proxy named in PURPLE_TEST_PROXY. */
+static void business_live(const char *fixture, const char *proxy) {
+    char *text = slurp(fixture);
+    pj *f = pj_parse(text);
+    const char *pubk[1], *key1;
+    purple_config cfg;
+    purple_t *p;
+    purple_state s;
+    char err[256];
+    if (!f) return;
+    key1 = pj_get(f, "keys")->child->next->next->str;
+    pubk[0] = pj_str(f, "publicKey");
+    memset(&cfg, 0, sizeof cfg);
+    cfg.product_id = pj_str(f, "productId"); cfg.public_keys = pubk; cfg.public_key_count = 1; cfg.app_version = "1.0.0";
+    cfg.api_base = pj_str(f, "api"); cfg.store_path = "/tmp/purple-c-biz.json"; cfg.machine_id = "c-biz-mac"; cfg.proxy = proxy;
+    remove(cfg.store_path);
+    setenv("PURPLE_LICENSE_KEY", key1, 1);
+    p = purple_new(&cfg, err, sizeof err);
+    s = purple_check(p); CHECK(s.valid && !strcmp(s.license_key, key1), "IT's key activated silently: %s %s", purple_reason_name(s.reason), s.message);
+    setenv("PURPLE_LICENSE_KEY", "PRPL-NOPE-NOPE-NOPE", 1);
+    s = purple_check(p); CHECK(s.valid && !strcmp(s.license_key, key1), "a wrong key from IT signs no one out");
+    purple_free(p);
+    cfg.proxy = "http://127.0.0.1:1"; cfg.store_path = "/tmp/purple-c-biz2.json"; remove(cfg.store_path);
+    unsetenv("PURPLE_LICENSE_KEY");
+    p = purple_new(&cfg, err, sizeof err);
+    s = purple_activate(p, key1); CHECK(!s.valid && s.reason == PURPLE_SERVER, "a dead proxy is really used: %s", purple_reason_name(s.reason));
+    purple_free(p);
+    remove("/tmp/purple-c-biz.json"); remove("/tmp/purple-c-biz2.json");
+    pj_free(f); free(text);
+}
+
 int main(int argc, char **argv) {
     const char *dir = argc > 1 ? argv[1] : "../testdata";
     const char *fixture = getenv("PURPLE_FIXTURE");
     sha_vectors();
     shared_vectors(dir);
+    managed();
     if (fixture) live(fixture);
+    if (fixture && getenv("PURPLE_TEST_PROXY")) business_live(fixture, getenv("PURPLE_TEST_PROXY"));
     if (getenv("PURPLE_FLOAT")) floating(getenv("PURPLE_FLOAT"));
     printf("%d/%d checks passed\n", checks - failures, checks);
     return failures ? 1 : 0;

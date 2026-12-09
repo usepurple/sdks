@@ -78,6 +78,32 @@ final class PurpleTests: XCTestCase {
         XCTAssertTrue(p.sparkleFeedURL.absoluteString.hasSuffix("/v1/updates/prod_test/appcast.xml?license_key=K"))
     }
 
+    func testManagedKeyAndProxy() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("purple-sw-biz-\(getpid())", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir); unsetenv("PURPLE_LICENSE_KEY") }
+        unsetenv("PURPLE_LICENSE_KEY")
+        XCTAssertNil(Purple.managedLicenseKey(productId: "prod_b", bundleId: nil, stateFolder: dir))
+        try "  GOOD-FILE-1234\n".write(to: dir.appendingPathComponent("prod_b.license-key"), atomically: true, encoding: .utf8)
+        XCTAssertEqual(Purple.managedLicenseKey(productId: "prod_b", bundleId: nil, stateFolder: dir), "GOOD-FILE-1234")
+        setenv("PURPLE_LICENSE_KEY", "GOOD-ENVV-5678", 1)
+        XCTAssertEqual(Purple.managedLicenseKey(productId: "prod_b", bundleId: nil, stateFolder: dir), "GOOD-ENVV-5678")
+        setenv("PURPLE_LICENSE_KEY", "has a space", 1)
+        XCTAssertEqual(Purple.managedLicenseKey(productId: "prod_b", bundleId: nil, stateFolder: dir), "GOOD-FILE-1234")
+
+        XCTAssertNil(Purple.proxyDictionary(.system, environment: [:]), "the Mac's own setting")
+        XCTAssertEqual(Purple.proxyDictionary(.none, environment: ["HTTPS_PROXY": "http://p:1"])?.count, 0)
+        let d = Purple.proxyDictionary(.system, environment: ["HTTPS_PROXY": "proxy.corp:3128", "NO_PROXY": ".internal.corp, *"])
+        XCTAssertEqual(d?.count, 0, "NO_PROXY=* goes direct")
+        let e = Purple.proxyDictionary(.system, environment: ["https_proxy": "http://proxy.corp:3128", "no_proxy": "internal.corp:443"])
+        XCTAssertEqual(e?["HTTPSProxy"] as? String, "proxy.corp")
+        XCTAssertEqual(e?["HTTPSPort"] as? Int, 3128)
+        XCTAssertEqual(e?["ExceptionsList"] as? [String], ["localhost", "127.0.0.1", "::1", "internal.corp", "*.internal.corp"])
+        let x = Purple.proxyDictionary(.url(URL(string: "http://10.0.0.1:8080")!))
+        XCTAssertEqual(x?["HTTPProxy"] as? String, "10.0.0.1")
+        XCTAssertEqual(x?["HTTPPort"] as? Int, 8080)
+    }
+
     func testLive() async throws {
         guard let path = ProcessInfo.processInfo.environment["PURPLE_FIXTURE"] else { throw XCTSkip("Set PURPLE_FIXTURE to run against a local purple.") }
         let f = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: path))) as! [String: Any]
@@ -109,5 +135,12 @@ final class PurpleTests: XCTestCase {
         XCTAssertTrue(try mk("sw-trial", store: ts).status().valid)
         let t2 = try await mk("sw-trial").startTrial(); XCTAssertEqual(t2.license?.instanceId, t1.license?.instanceId)
         let t3 = try await mk("sw-trial", store: ts).activate(keys[2]); XCTAssertTrue(t3.valid); XCTAssertEqual(t3.license?.isTrial, false)
+        // A key set by IT is activated silently; a wrong one signs no one out.
+        setenv("PURPLE_LICENSE_KEY", keys[1], 1)
+        defer { unsetenv("PURPLE_LICENSE_KEY") }
+        let biz = try mk("sw-biz")
+        let b1 = await biz.check(); XCTAssertTrue(b1.valid); XCTAssertEqual(b1.licenseKey, keys[1])
+        setenv("PURPLE_LICENSE_KEY", "PRPL-NOPE-NOPE-NOPE", 1)
+        let b2 = await biz.check(); XCTAssertTrue(b2.valid); XCTAssertEqual(b2.licenseKey, keys[1])
     }
 }

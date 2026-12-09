@@ -29,5 +29,10 @@ extension AppDelegate: SPUUpdaterDelegate {
 // Hide it when (await purple.checkForUpdates()).betaAllowed is false.
 ```
 
+Business deployment: IT can set the key in a configuration profile for the app's bundle ID (key `LicenseKey`), and
+`check()` activates it silently (see `../README.md` for the other places). `managedKey: false` turns this off, and
+`purple.managedKey()` returns the key IT set. `proxy: .url(...)` uses that proxy and `proxy: .none` none; by default the
+SDK uses `HTTPS_PROXY` and `NO_PROXY`, then the Mac's own setting.
+
 Tests: `swift test` (the shared vectors), or `PURPLE_FIXTURE=fixture.json swift test` against a local purple.
 See `../README.md` for how every purple SDK behaves.

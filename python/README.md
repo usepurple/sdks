@@ -40,6 +40,14 @@ ordinary "no" (a wrong key, no network, an expired license); the constructor rai
 - Offline activation: `offline_request()` gives the request file's text; `import_license_file(text)` opens the license
   file from the customer page.
 
+## Business deployment
+
+IT can set the key for every computer (see `../README.md`), and `check()` activates it silently. On Windows, pass
+`vendor=` and `app_name=` (the registry path IT uses: `HKLM\SOFTWARE\Policies\<vendor>\<app_name>`); on a Mac,
+`bundle_id=`. `managed_key=False` turns this off, and `purple.managed_key()` returns the key IT set.
+`proxy="http://proxy.corp:3128"` uses that proxy and `proxy=False` none; by default the SDK uses `HTTPS_PROXY` and
+`NO_PROXY`, then the computer's own setting.
+
 ## Test
 
 ```sh

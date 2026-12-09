@@ -40,6 +40,14 @@ typedef struct {
     const char *store_path;          /* optional: where to save state; default the user's app-data folder */
     const char *machine_id;          /* optional, for tests: the raw machine id */
     long timeout_seconds;            /* optional: default 10 */
+    /* Business deployment (all optional). A key IT sets is used when the app has none, or a different one: see
+       purple_managed_key. */
+    const char *vendor;              /* Windows: HKLM\SOFTWARE\Policies\<vendor>\<app_name>, value LicenseKey */
+    const char *app_name;
+    const char *bundle_id;           /* Mac: whose managed preferences can set LicenseKey; default the app's own */
+    int managed_key_off;             /* 1: don't read a key set by IT */
+    const char *proxy;               /* NULL: HTTPS_PROXY/NO_PROXY, then the computer's setting (Windows, Mac);
+                                        "none": always direct; or a proxy like "http://proxy.corp:3128" */
 } purple_config;
 
 typedef enum {
@@ -138,6 +146,13 @@ char *purple_offline_request(purple_t *p);
  * date). purple_check refreshes a saved trial; purple_activate with a key replaces it. */
 purple_state purple_start_trial(purple_t *p);
 purple_state purple_import_license_file(purple_t *p, const char *text);
+/* Business deployment: the license key IT set for this app on this computer, copied into out. Returns 1 if there is
+ * one. The first of: the Mac's managed preferences (a configuration profile for the app's bundle ID, key LicenseKey);
+ * Windows' HKLM, then HKCU, SOFTWARE\Policies\<vendor>\<app_name>, value LicenseKey; the PURPLE_LICENSE_KEY environment
+ * variable; a <product_id>.license-key file next to the saved state, then in /etc/purple (Mac and Linux) or
+ * %ProgramData%\purple (Windows). purple_check activates it silently when it differs from the saved key. */
+int purple_managed_key(purple_t *p, char *out, size_t cap);
+
 /* This device's fingerprint: 64 hex characters, the same in every purple SDK. */
 const char *purple_device_id(purple_t *p);
 

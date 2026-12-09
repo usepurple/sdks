@@ -25,7 +25,7 @@ target_include_directories(purple PUBLIC
   $<BUILD_INTERFACE:${PURPLE_C_DIR}/include> $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include> $<INSTALL_INTERFACE:include>)
 target_link_libraries(purple PUBLIC CURL::libcurl)
 if(APPLE)
-  target_link_libraries(purple PUBLIC "-framework IOKit" "-framework CoreFoundation")
+  target_link_libraries(purple PUBLIC "-framework IOKit" "-framework CoreFoundation" "-framework CFNetwork")
 elseif(WIN32)
   target_link_libraries(purple PUBLIC advapi32)
 endif()

@@ -22,6 +22,7 @@
 #ifdef __APPLE__
 #  include <CoreFoundation/CoreFoundation.h>
 #  include <IOKit/IOKitLib.h>
+#  include <CFNetwork/CFNetwork.h>
 #endif
 
 #define DEFAULT_API "https://api.usepurple.dev"
@@ -29,6 +30,8 @@
 
 struct purple_handle {
     char *product_id, *app_version, *app_released_at, *api_base, *device_name, *store_path, *machine_id;
+    char *vendor, *app_name, *bundle_id, *proxy;   /* business deployment */
+    int managed_off;
     char **keys;
     size_t key_count;
     long timeout;
@@ -272,6 +275,202 @@ static void save(purple_t *p, const saved_t *s) {
 static size_t on_body(char *ptr, size_t size, size_t n, void *ud) { pp_buf_add((pp_buf *)ud, ptr, size * n); return size * n; }
 static int global_init_done = 0;
 
+/* ---------------------------------------------------------------------------------------------------------------- */
+/* Business deployment: a key set by IT, and the computer's proxy. The same rules as every purple SDK. */
+
+/* A key: 4 to 200 characters, no spaces, after trimming. */
+static int clean_key(const char *in, char *out, size_t cap) {
+    size_t a = 0, b, i;
+    if (!in) return 0;
+    b = strlen(in);
+    while (a < b && (in[a] == ' ' || in[a] == '\t' || in[a] == '\r' || in[a] == '\n')) a++;
+    while (b > a && (in[b - 1] == ' ' || in[b - 1] == '\t' || in[b - 1] == '\r' || in[b - 1] == '\n')) b--;
+    if (b - a < 4 || b - a > 200 || b - a >= cap) return 0;
+    for (i = a; i < b; i++) if (in[i] == ' ' || in[i] == '\t' || in[i] == '\r' || in[i] == '\n') return 0;
+    memcpy(out, in + a, b - a);
+    out[b - a] = 0;
+    return 1;
+}
+
+static int key_from_file(const char *path, char *out, size_t cap) {
+    char buf[512];
+    size_t n;
+    FILE *f = fopen(path, "rb");
+    if (!f) return 0;
+    n = fread(buf, 1, sizeof buf - 1, f);
+    fclose(f);
+    buf[n] = 0;
+    return clean_key(buf, out, cap);
+}
+
+#ifdef __APPLE__
+static int mac_managed(const char *bundle, char *out, size_t cap) {
+    char path[1024], cmd[1400], buf[512];
+    const char *user = getenv("USER");
+    int i;
+    for (i = 0; i < 2; i++) {
+        FILE *f;
+        size_t n;
+        if (i == 0 && !(user && *user)) continue;
+        if (i == 0) snprintf(path, sizeof path, "/Library/Managed Preferences/%s/%s.plist", user, bundle);
+        else snprintf(path, sizeof path, "/Library/Managed Preferences/%s.plist", bundle);
+        if (access(path, R_OK) != 0 || strchr(path, '\'')) continue;
+        snprintf(cmd, sizeof cmd, "/usr/bin/plutil -extract LicenseKey raw -o - '%s' 2>/dev/null", path);
+        f = popen(cmd, "r");
+        if (!f) continue;
+        n = fread(buf, 1, sizeof buf - 1, f);
+        pclose(f);
+        buf[n] = 0;
+        if (clean_key(buf, out, cap)) return 1;
+    }
+    return 0;
+}
+#endif
+
+int purple_managed_key(purple_t *p, char *out, size_t cap) {
+    char path[1200], name[256], sysdir[600];
+    const char *dirs[2];
+    size_t i;
+    char *slash;
+    if (!p || !out || !cap) return 0;
+    out[0] = 0;
+    if (p->managed_off) return 0;
+#ifdef __APPLE__
+    {
+        char bundle[256] = {0};
+        if (p->bundle_id) copy(bundle, sizeof bundle, p->bundle_id);
+        else {
+            CFBundleRef b = CFBundleGetMainBundle();
+            CFStringRef id = b ? CFBundleGetIdentifier(b) : NULL;
+            if (id) CFStringGetCString(id, bundle, sizeof bundle, kCFStringEncodingUTF8);
+        }
+        if (bundle[0] && mac_managed(bundle, out, cap)) return 1;
+    }
+#endif
+#ifdef _WIN32
+    if (p->vendor && p->app_name) {
+        HKEY hives[2] = {HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER};
+        char sub[600], val[512];
+        int h;
+        snprintf(sub, sizeof sub, "SOFTWARE\\Policies\\%s\\%s", p->vendor, p->app_name);
+        for (h = 0; h < 2; h++) {
+            DWORD size = sizeof val;
+            if (RegGetValueA(hives[h], sub, "LicenseKey", RRF_RT_REG_SZ, NULL, val, &size) == ERROR_SUCCESS && clean_key(val, out, cap)) return 1;
+        }
+    }
+#endif
+    if (clean_key(getenv("PURPLE_LICENSE_KEY"), out, cap)) return 1;
+    snprintf(name, sizeof name, "%s.license-key", p->product_id);
+    for (i = 0; name[i]; i++) if (!(name[i] == '.' || name[i] == '-' || name[i] == '_' || (name[i] >= '0' && name[i] <= '9') || (name[i] >= 'a' && name[i] <= 'z') || (name[i] >= 'A' && name[i] <= 'Z'))) name[i] = '_';
+    copy(path, sizeof path, p->store_path);
+    slash = strrchr(path, '/');
+#ifdef _WIN32
+    { char *bs = strrchr(path, '\\'); if (bs && (!slash || bs > slash)) slash = bs; }
+#endif
+    dirs[0] = NULL;
+    if (slash) { *slash = 0; dirs[0] = path; }
+#ifdef _WIN32
+    { const char *pd = getenv("ProgramData"); snprintf(sysdir, sizeof sysdir, "%s\\purple", pd && *pd ? pd : "C:\\ProgramData"); dirs[1] = sysdir; }
+#else
+    (void)sysdir;
+    dirs[1] = "/etc/purple";
+#endif
+    for (i = 0; i < 2; i++) {
+        char full[1500];
+        if (!dirs[i]) continue;
+        snprintf(full, sizeof full, "%s/%s", dirs[i], name);
+        if (key_from_file(full, out, cap)) return 1;
+    }
+    out[0] = 0;
+    return 0;
+}
+
+/* The computer's own proxy setting (Windows Internet Options, Mac Network settings), as "http://host:port", and the
+ * addresses it skips. 0 if there's none. */
+static int system_proxy(char *url, size_t cap, char *bypass, size_t bcap) {
+    bypass[0] = 0;
+#if defined(_WIN32)
+    {
+        DWORD on = 0, size = sizeof on;
+        char server[512], skip[1024], *https;
+        const char *k = "Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings";
+        if (RegGetValueA(HKEY_CURRENT_USER, k, "ProxyEnable", RRF_RT_REG_DWORD, NULL, &on, &size) != ERROR_SUCCESS || !on) return 0;
+        size = sizeof server;
+        if (RegGetValueA(HKEY_CURRENT_USER, k, "ProxyServer", RRF_RT_REG_SZ, NULL, server, &size) != ERROR_SUCCESS) return 0;
+        https = strstr(server, "https=");
+        if (https) { char *end = strchr(https, ';'); if (end) *end = 0; https += 6; }
+        else if (strchr(server, '=')) return 0;
+        else https = server;
+        if (strstr(https, "://")) snprintf(url, cap, "%s", https); else snprintf(url, cap, "http://%s", https);
+        size = sizeof skip;
+        if (RegGetValueA(HKEY_CURRENT_USER, k, "ProxyOverride", RRF_RT_REG_SZ, NULL, skip, &size) == ERROR_SUCCESS) {
+            size_t i, o = 0;
+            for (i = 0; skip[i] && o + 1 < bcap; i++) {
+                if (!strncmp(skip + i, "<local>", 7)) { i += 6; continue; }
+                bypass[o++] = skip[i] == ';' ? ',' : skip[i];
+            }
+            bypass[o] = 0;
+        }
+        return 1;
+    }
+#elif defined(__APPLE__)
+    {
+        CFDictionaryRef d = CFNetworkCopySystemProxySettings();
+        int on = 0, port = 8080, ok = 0;
+        char host[256] = {0};
+        CFNumberRef n;
+        CFStringRef h;
+        CFArrayRef ex;
+        if (!d) return 0;
+        n = (CFNumberRef)CFDictionaryGetValue(d, CFSTR("HTTPSEnable"));
+        if (n) CFNumberGetValue(n, kCFNumberIntType, &on);
+        h = (CFStringRef)CFDictionaryGetValue(d, CFSTR("HTTPSProxy"));
+        n = (CFNumberRef)CFDictionaryGetValue(d, CFSTR("HTTPSPort"));
+        if (n) CFNumberGetValue(n, kCFNumberIntType, &port);
+        if (on && h && CFStringGetCString(h, host, sizeof host, kCFStringEncodingUTF8) && host[0]) {
+            CFIndex i, c;
+            size_t o = 0;
+            snprintf(url, cap, "http://%s:%d", host, port);
+            ex = (CFArrayRef)CFDictionaryGetValue(d, CFSTR("ExceptionsList"));
+            c = ex ? CFArrayGetCount(ex) : 0;
+            for (i = 0; i < c; i++) {
+                char one[256];
+                CFStringRef s = (CFStringRef)CFArrayGetValueAtIndex(ex, i);
+                if (s && CFStringGetCString(s, one, sizeof one, kCFStringEncodingUTF8) && o + strlen(one) + 2 < bcap) {
+                    if (o) bypass[o++] = ',';
+                    strcpy(bypass + o, one);
+                    o += strlen(one);
+                }
+            }
+            ok = 1;
+        }
+        CFRelease(d);
+        return ok;
+    }
+#else
+    (void)url; (void)cap; (void)bcap;
+    return 0;
+#endif
+}
+
+/* Sets this request's proxy. libcurl itself reads HTTPS_PROXY (and https_proxy, ALL_PROXY) and NO_PROXY. */
+static void use_proxy(purple_t *p, CURL *c, const char *url) {
+    static int looked = 0, have = 0;
+    static char sys[512], skip[1024];
+    const char *h = strstr(url, "://");
+    if (p->proxy && !strcmp(p->proxy, "none")) { curl_easy_setopt(c, CURLOPT_PROXY, ""); return; }
+    if (p->proxy) { curl_easy_setopt(c, CURLOPT_PROXY, p->proxy); curl_easy_setopt(c, CURLOPT_NOPROXY, ""); return; }
+    /* This computer itself is never reached through a proxy. */
+    h = h ? h + 3 : url;
+    if (!strncmp(h, "localhost", 9) || !strncmp(h, "127.0.0.1", 9) || !strncmp(h, "[::1]", 5)) { curl_easy_setopt(c, CURLOPT_PROXY, ""); return; }
+    if ((getenv("HTTPS_PROXY") && *getenv("HTTPS_PROXY")) || (getenv("https_proxy") && *getenv("https_proxy")) || (getenv("ALL_PROXY") && *getenv("ALL_PROXY")) || (getenv("all_proxy") && *getenv("all_proxy"))) return;
+    if (!looked) { have = system_proxy(sys, sizeof sys, skip, sizeof skip); looked = 1; }
+    if (have) {
+        curl_easy_setopt(c, CURLOPT_PROXY, sys);
+        curl_easy_setopt(c, CURLOPT_NOPROXY, skip[0] ? skip : "localhost,127.0.0.1,::1");
+    }
+}
+
 /* Returns the HTTP status, or 0 if purple couldn't be reached. body gets the reply. */
 static long http(purple_t *p, const char *method, const char *url, const char *json, pp_buf *body) {
     CURL *c;
@@ -292,6 +491,7 @@ static long http(purple_t *p, const char *method, const char *url, const char *j
     curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, on_body);
     curl_easy_setopt(c, CURLOPT_WRITEDATA, body);
     if (!strcmp(method, "POST")) curl_easy_setopt(c, CURLOPT_POSTFIELDS, json ? json : "");
+    use_proxy(p, c, url);
     if (curl_easy_perform(c) == CURLE_OK) curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &status);
     curl_slist_free_all(h);
     curl_easy_cleanup(c);
@@ -324,6 +524,11 @@ purple_t *purple_new(const purple_config *cfg, char *err, size_t err_len) {
         p->device_name = strdup(host);
     }
     p->store_path = cfg->store_path && *cfg->store_path ? strdup(cfg->store_path) : default_store(cfg->product_id);
+    p->vendor = dup_or_null(cfg->vendor);
+    p->app_name = dup_or_null(cfg->app_name);
+    p->bundle_id = dup_or_null(cfg->bundle_id);
+    p->proxy = dup_or_null(cfg->proxy);
+    p->managed_off = cfg->managed_key_off;
     p->machine_id = dup_or_null(cfg->machine_id);
     p->keys = (char **)calloc(cfg->public_key_count, sizeof(char *));
     for (i = 0; i < cfg->public_key_count; i++) p->keys[p->key_count++] = strdup(cfg->public_keys[i] ? cfg->public_keys[i] : "");
@@ -336,7 +541,8 @@ void purple_free(purple_t *p) {
     if (!p) return;
     for (i = 0; i < p->key_count; i++) free(p->keys[i]);
     free(p->keys); free(p->product_id); free(p->app_version); free(p->app_released_at); free(p->api_base);
-    free(p->device_name); free(p->store_path); free(p->machine_id); free(p);
+    free(p->device_name); free(p->store_path); free(p->machine_id);
+    free(p->vendor); free(p->app_name); free(p->bundle_id); free(p->proxy); free(p);
 }
 
 static purple_state blank(const saved_t *s, int offline) {
@@ -516,6 +722,17 @@ purple_state purple_check(purple_t *p) {
     const pj *block;
     const char *payload, *sig, *msg;
     purple_state r;
+    {
+        /* Business deployment: a key IT set wins, and is activated silently the first time it's seen. */
+        char managed[256];
+        if (purple_managed_key(p, managed, sizeof managed) && !(s.license_key && !strcmp(s.license_key, managed))) {
+            purple_state r = purple_activate(p, managed);
+            /* If IT's key doesn't work, the key the app already has carries on. */
+            if (r.valid || !s.license_key) { saved_free(&s); return r; }
+            saved_free(&s);
+            s = load(p);
+        }
+    }
     if (!s.license_key && s.trial) { saved_free(&s); return purple_start_trial(p); }
     /* Floating, no seat held (after purple_release, or when all were taken): take one. */
     if (s.license_key && !s.instance_id && s.floating) { char *k = strdup(s.license_key); saved_free(&s); r = purple_activate(p, k); free(k); return r; }
@@ -797,6 +1014,7 @@ int purple_download_update(purple_t *p, const purple_update *u, const char *path
     curl_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 1L);
     curl_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
     curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, on_file);
+    use_proxy(p, c, u->url);
     curl_easy_setopt(c, CURLOPT_WRITEDATA, &d);
     rc = curl_easy_perform(c);
     if (rc == CURLE_OK) curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &status);

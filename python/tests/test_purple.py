@@ -142,3 +142,88 @@ class Live(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Business(unittest.TestCase):
+    """Business deployment: the key IT sets, and proxies."""
+
+    def setUp(self):
+        self.old = {k: os.environ.get(k) for k in ("PURPLE_LICENSE_KEY", "HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy")}
+        os.environ.pop("PURPLE_LICENSE_KEY", None)
+
+    def tearDown(self):
+        for k, v in self.old.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+    def test_places(self):
+        import tempfile
+        from usepurple import managed_license_key
+        with tempfile.TemporaryDirectory() as d:
+            self.assertIsNone(managed_license_key("prod_b", state_dir=d))
+            Path(d, "prod_b.license-key").write_text("  GOOD-FILE-1234\n")
+            self.assertEqual(managed_license_key("prod_b", state_dir=d), "GOOD-FILE-1234")
+            os.environ["PURPLE_LICENSE_KEY"] = "GOOD-ENV-5678"
+            self.assertEqual(managed_license_key("prod_b", state_dir=d), "GOOD-ENV-5678")
+            os.environ["PURPLE_LICENSE_KEY"] = "not a key"
+            self.assertEqual(managed_license_key("prod_b", state_dir=d), "GOOD-FILE-1234")
+
+    def test_activates_silently_through_a_proxy(self):
+        import http.server
+        import threading as th
+        import urllib.parse as up
+        try:
+            from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+            from cryptography.hazmat.primitives import serialization
+        except ImportError:
+            self.skipTest("needs the cryptography package to sign test replies")
+        import base64 as b64
+        priv = Ed25519PrivateKey.generate()
+        pub = b64.b64encode(priv.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)).decode()
+        seen = []
+
+        def block(lic):
+            payload = b64.urlsafe_b64encode(json.dumps(lic).encode()).decode().rstrip("=")
+            return {"payload": payload, "signature": b64.urlsafe_b64encode(priv.sign(payload.encode())).decode().rstrip("=")}
+
+        class Proxy(http.server.BaseHTTPRequestHandler):
+            # A forwarding proxy that answers for purple itself: the request line has the full address.
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                seen.append((up.urlsplit(self.path).path, body.get("license_key")))
+                now = dt.datetime.now(dt.timezone.utc)
+                good = str(body.get("license_key", "")).startswith("GOOD-")
+                lic = {"product_id": "prod_b", "status": "active", "valid": good, "instance_id": "inst_1" if good else None, "device": body.get("fingerprint") if good else None,
+                       "checked_at": now.isoformat().replace("+00:00", "Z"), "valid_until": (now + dt.timedelta(days=14)).isoformat().replace("+00:00", "Z"), "launch_limit": None}
+                out = {"activated": good, "valid": good, "instance": {"id": "inst_1"}, "purple": block(lic)} if good else {"activated": False, "error": "license_key not found.", "error_code": "key_not_found"}
+                data = json.dumps(out).encode()
+                self.send_response(200 if good else 404)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def log_message(self, *a):
+                pass
+
+        srv = http.server.HTTPServer(("127.0.0.1", 0), Proxy)
+        th.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            px = f"http://127.0.0.1:{srv.server_port}"
+            os.environ["PURPLE_LICENSE_KEY"] = "GOOD-AAAA-1111"
+            # purple's address doesn't exist: only the proxy can answer.
+            p = Purple("prod_b", [pub], "1.0.0", api_base="http://purple.invalid", machine_id="pc-1", store=MemoryStore(), proxy=px, timeout=5)
+            s = p.check()
+            self.assertTrue(s.valid, (s.reason, s.message))
+            self.assertEqual(s.license_key, "GOOD-AAAA-1111")
+            self.assertEqual(seen[0], ("/v1/licenses/activate", "GOOD-AAAA-1111"))
+            os.environ["PURPLE_LICENSE_KEY"] = "NOPE-BBBB-2222"
+            s = p.check()
+            self.assertTrue(s.valid and s.license_key == "GOOD-AAAA-1111", "the key the app has carries on")
+            self.assertEqual(p.status().license_key, "GOOD-AAAA-1111", "a wrong managed key doesn't sign anyone out")
+            off = Purple("prod_b", [pub], "1.0.0", api_base="http://purple.invalid", machine_id="pc-2", store=MemoryStore(), proxy=px, managed_key=False)
+            self.assertEqual(off.check().reason, Reason.NO_LICENSE)
+        finally:
+            srv.shutdown()

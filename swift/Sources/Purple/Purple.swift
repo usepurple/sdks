@@ -175,6 +175,16 @@ public final class DefaultStore: PurpleStore {
     public func remove() { writeKey(nil); try? FileManager.default.removeItem(at: file) }
 }
 
+/// How purple reaches the internet.
+public enum PurpleProxy: Sendable {
+    /// HTTPS_PROXY and NO_PROXY when they're set, otherwise the Mac's own setting (System Settings, Network). The default.
+    case system
+    /// Always direct.
+    case none
+    /// This proxy, like http://proxy.corp:3128. A proxy that asks for a sign-in uses the Mac's saved one.
+    case url(URL)
+}
+
 public final class Purple: @unchecked Sendable {
     public static let sdkVersion = "1.0.0"
     public let productId: String
@@ -187,6 +197,8 @@ public final class Purple: @unchecked Sendable {
     private let session: URLSession
     private let now: () -> Date
     private let machineId: String?
+    private let readsManagedKey: Bool
+    private let bundleId: String?
     private let lock = NSRecursiveLock()  // recursive: status() and judge() read deviceId, which locks too
     /// Runs `body` holding the lock. A plain function, so async methods can use it (NSLock can't be taken directly there).
     private func locked<T>(_ body: () throws -> T) rethrows -> T {
@@ -209,7 +221,8 @@ public final class Purple: @unchecked Sendable {
     public init(productId: String, publicKeys: [String], appVersion: String, appReleasedAt: String? = nil,
                 apiBase: URL = URL(string: "https://api.usepurple.dev")!, deviceName: String? = nil,
                 store: PurpleStore? = nil, timeout: TimeInterval = 10, session: URLSession? = nil,
-                now: @escaping () -> Date = Date.init, machineId: String? = nil) throws {
+                now: @escaping () -> Date = Date.init, machineId: String? = nil,
+                managedKey: Bool = true, bundleId: String? = nil, proxy: PurpleProxy = .system) throws {
         guard !productId.isEmpty else { throw PurpleError.misconfigured("purple: productId is required.") }
         guard !publicKeys.isEmpty else { throw PurpleError.misconfigured("purple: add your public signing key (Settings, Developers) to publicKeys.") }
         guard !appVersion.isEmpty else { throw PurpleError.misconfigured("purple: appVersion is required.") }
@@ -224,10 +237,72 @@ public final class Purple: @unchecked Sendable {
             let c = URLSessionConfiguration.ephemeral
             c.timeoutIntervalForRequest = timeout
             c.httpAdditionalHeaders = ["User-Agent": "purple-swift/\(Purple.sdkVersion)"]
+            if let d = Purple.proxyDictionary(proxy) { c.connectionProxyDictionary = d }
             self.session = URLSession(configuration: c)
         }
         self.now = now
         self.machineId = machineId
+        self.readsManagedKey = managedKey
+        self.bundleId = bundleId
+    }
+
+    // MARK: Business deployment
+
+    /// The license key IT set for this app on this Mac, or nil. The first of: a configuration profile (managed
+    /// preferences) for `bundleId`, key LicenseKey; the PURPLE_LICENSE_KEY environment variable; a
+    /// `<productId>.license-key` file in `stateFolder`, then in /etc/purple.
+    public static func managedLicenseKey(productId: String, bundleId: String? = Bundle.main.bundleIdentifier, stateFolder: URL? = nil) -> String? {
+        if let bundle = bundleId, CFPreferencesAppValueIsForced("LicenseKey" as CFString, bundle as CFString),
+           let k = cleanKey(CFPreferencesCopyAppValue("LicenseKey" as CFString, bundle as CFString) as? String) { return k }
+        if let v = getenv("PURPLE_LICENSE_KEY"), let k = cleanKey(String(cString: v)) { return k }
+        let safe = productId.unicodeScalars.map { CharacterSet.alphanumerics.contains($0) || "._-".unicodeScalars.contains($0) ? String($0) : "_" }.joined()
+        for dir in [stateFolder, URL(fileURLWithPath: "/etc/purple", isDirectory: true)].compactMap({ $0 }) {
+            if let s = try? String(contentsOf: dir.appendingPathComponent("\(safe).license-key"), encoding: .utf8), let k = cleanKey(s) { return k }
+        }
+        return nil
+    }
+
+    /// The license key IT set for this app on this Mac, or nil. `check()` activates it silently.
+    public func managedKey() -> String? {
+        guard readsManagedKey else { return nil }
+        let folder = (store as? DefaultStore)?.file.deletingLastPathComponent()
+            ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("purple", isDirectory: true)
+        return Purple.managedLicenseKey(productId: productId, bundleId: bundleId ?? Bundle.main.bundleIdentifier, stateFolder: folder)
+    }
+
+    /// A key: 4 to 200 characters, no spaces, after trimming.
+    static func cleanKey(_ s: String?) -> String? {
+        guard let t = s?.trimmingCharacters(in: .whitespacesAndNewlines), (4...200).contains(t.count), !t.contains(where: { $0.isWhitespace }) else { return nil }
+        return t
+    }
+
+    /// The session's proxy settings, or nil to leave the Mac's own.
+    static func proxyDictionary(_ proxy: PurpleProxy, environment env: [String: String] = ProcessInfo.processInfo.environment) -> [AnyHashable: Any]? {
+        let url: URL
+        var exceptions: [String] = []
+        switch proxy {
+        case .none:
+            return [:]
+        case .url(let u):
+            url = u
+        case .system:
+            guard let raw = ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"].compactMap({ env[$0] }).first(where: { !$0.isEmpty }),
+                  let u = URL(string: raw.contains("://") ? raw : "http://" + raw) else { return nil }
+            url = u
+            // This Mac itself is never reached through a proxy; NO_PROXY hosts and their subdomains go direct, like curl.
+            exceptions = ["localhost", "127.0.0.1", "::1"]
+            for item in (env["NO_PROXY"] ?? env["no_proxy"] ?? "").split(separator: ",") {
+                var h = item.trimmingCharacters(in: .whitespaces).lowercased()
+                if h == "*" { return [:] }
+                if h.hasPrefix(".") { h.removeFirst() }
+                if let colon = h.lastIndex(of: ":"), !h.contains("]"), h.filter({ $0 == ":" }).count == 1 { h = String(h[..<colon]) }
+                if !h.isEmpty { exceptions += [h, "*." + h] }
+            }
+        }
+        guard let host = url.host, !host.isEmpty else { return nil }
+        let port = url.port ?? (url.scheme == "https" ? 443 : 80)
+        return ["HTTPEnable": 1, "HTTPProxy": host, "HTTPPort": port,
+                "HTTPSEnable": 1, "HTTPSProxy": host, "HTTPSPort": port, "ExceptionsList": exceptions]
     }
 
     // MARK: Signatures and the device
@@ -457,6 +532,13 @@ public final class Purple: @unchecked Sendable {
 
     private func checkOnce() async -> LicenseState {
         var s = load()
+        // Business deployment: a key IT set wins, and is activated silently the first time it's seen. If it doesn't
+        // work, the key the app already has carries on.
+        if let managed = managedKey(), managed != s.licenseKey {
+            let r = await activateOnce(managed)
+            if r.valid || s.licenseKey == nil { return r }
+            s = load()
+        }
         if s.licenseKey == nil && s.trial { return await startTrial() }
         if let key = s.licenseKey, s.instanceId == nil, s.floating { return await activateOnce(key) }
         guard s.licenseKey != nil, s.instanceId != nil else { return status() }

@@ -161,14 +161,26 @@ namespace UsePurple
         public Func<DateTimeOffset>? Now { get; set; }
         /// <summary>For tests: the raw machine id.</summary>
         public string? MachineId { get; set; }
-        /// <summary>For tests or proxies.</summary>
+        /// <summary>For tests. Replaces <see cref="Proxy"/>.</summary>
         public HttpMessageHandler? Handler { get; set; }
+        /// <summary>
+        /// null: HTTPS_PROXY and NO_PROXY, then the computer's own setting (Windows, Mac). "none": always direct. Or a
+        /// proxy like "http://proxy.corp:3128" (with user:password@ if it needs a sign-in).
+        /// </summary>
+        public string? Proxy { get; set; }
+        /// <summary>Business deployment: use a key IT set for this app (see <see cref="PurpleClient.ManagedLicenseKey"/>). Default true.</summary>
+        public bool ManagedKey { get; set; } = true;
+        /// <summary>Windows: IT sets the key at HKLM\SOFTWARE\Policies\&lt;Vendor&gt;\&lt;AppName&gt;, value LicenseKey.</summary>
+        public string? Vendor { get; set; }
+        public string? AppName { get; set; }
+        /// <summary>Mac: whose managed preferences can set LicenseKey. Defaults to the app's own bundle ID.</summary>
+        public string? BundleId { get; set; }
         /// <summary>Floating keys: check in automatically while the app runs. Default true. Turn it off to call CheckAsync yourself.</summary>
         public bool Heartbeat { get; set; } = true;
     }
 
     /// <summary>purple licensing and updates. Thread-safe for one call at a time per instance.</summary>
-    public sealed class PurpleClient : IDisposable
+    public sealed partial class PurpleClient : IDisposable
     {
         public const string Version = "1.0.0";
         readonly PurpleOptions o;
@@ -194,7 +206,7 @@ namespace UsePurple
             if (string.IsNullOrWhiteSpace(o.AppVersion)) throw new ArgumentException("purple: AppVersion is required.");
             o.ApiBase = o.ApiBase.TrimEnd('/');
             store = o.Store ?? new FileStore(DefaultPath(o.ProductId));
-            http = o.Handler != null ? new HttpClient(o.Handler, false) : new HttpClient();
+            http = o.Handler != null ? new HttpClient(o.Handler, false) : new HttpClient(HandlerFor(o.Proxy), true);
             http.Timeout = o.Timeout;
             http.DefaultRequestHeaders.UserAgent.ParseAdd("purple-dotnet/" + Version);
             now = o.Now ?? (() => DateTimeOffset.UtcNow);
@@ -561,6 +573,15 @@ namespace UsePurple
         async Task<LicenseState> CheckOnce(CancellationToken ct)
         {
             var s = Load();
+            // Business deployment: a key IT set wins, and is activated silently the first time it's seen. If it doesn't
+            // work, the key the app already has carries on.
+            var managed = ManagedKey();
+            if (managed != null && managed != s.LicenseKey)
+            {
+                var r = await ActivateOnce(managed, ct).ConfigureAwait(false);
+                if (r.Valid || s.LicenseKey == null) return r;
+                s = Load();
+            }
             if (s.LicenseKey == null && s.Trial) return await StartTrialAsync(ct).ConfigureAwait(false);
             if (s.LicenseKey != null && s.InstanceId == null && s.Floating) return await ActivateOnce(s.LicenseKey, ct).ConfigureAwait(false);
             if (s.LicenseKey == null || s.InstanceId == null) return Status();

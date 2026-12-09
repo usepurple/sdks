@@ -81,3 +81,29 @@ app can't keep running offline on an earlier yes.
 One small JSON file per product: the key, the instance, the last reply and the latest time seen. On a Mac (Swift) the
 key is kept in the Keychain instead. Default folders: `~/Library/Application Support/purple/`, `%APPDATA%\purple\`,
 `$XDG_CONFIG_HOME/purple/` (or `~/.config/purple/`). Every SDK lets the app choose its own folder.
+
+## Business deployment
+
+When a company buys your app for its staff, IT can set the license key for every computer, and the app activates on its
+first launch with nothing to type. At each `check`, every SDK looks for a key IT set, in this order:
+
+1. Mac: a configuration profile (managed preferences) for the app's bundle ID, key `LicenseKey`.
+2. Windows: `HKLM\SOFTWARE\Policies\<vendor>\<app name>`, value `LicenseKey`, then the same under HKCU. Set the vendor
+   and app name in the SDK's options (Unity and Unreal use the company and product names from the project settings).
+3. The `PURPLE_LICENSE_KEY` environment variable.
+4. A file named `<product ID>.license-key` in the folder where the SDK saves its state, then in `/etc/purple/` (Mac and
+   Linux) or `%ProgramData%\purple\` (Windows).
+
+A key from IT that differs from the saved one is activated silently. If purple refuses it, the key the app already has
+carries on, so a mistake by IT signs no one out. Each SDK has an option to turn this off.
+
+Proxies: an app can name a proxy, or turn proxies off to always go direct. Otherwise the SDKs use `HTTPS_PROXY` (or `ALL_PROXY`)
+unless `NO_PROXY` covers the address, then the computer's own proxy setting on Windows and Mac. This computer itself
+(`localhost`) is never reached through a proxy. Every request goes to one address for IT to allow: `api.usepurple.dev`,
+or your own domain, over HTTPS on port 443.
+
+## Merged products
+
+If you merge products in purple (for example one product per paid tier, merged into one product with tiers), apps
+built with an old product ID keep working with every SDK: purple answers to the old ID, and signed replies carry back the
+ID the app sent. No app update is needed. New builds can use the merged product's ID.

@@ -6,7 +6,7 @@ add_library(purple src/purple.c src/purple_util.c vendor/monocypher/monocypher.c
 target_include_directories(purple PUBLIC include)
 target_link_libraries(purple PUBLIC CURL::libcurl)
 if(APPLE)
-  target_link_libraries(purple PUBLIC "-framework IOKit" "-framework CoreFoundation")
+  target_link_libraries(purple PUBLIC "-framework IOKit" "-framework CoreFoundation" "-framework CFNetwork")
 elseif(WIN32)
   target_link_libraries(purple PUBLIC advapi32)
 endif()

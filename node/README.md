@@ -28,5 +28,13 @@ if (u.available && u.update.install === "in_app") await purple.downloadUpdate(u.
 else if (u.available) shell.openExternal(u.update.pageUrl);
 ```
 
+## Business deployment
+
+IT can set the key for every computer (see `../README.md`), and `check()` activates it silently. On Windows, pass
+`vendor` and `appName` (the registry path IT uses: `HKLM\SOFTWARE\Policies\<vendor>\<appName>`); on a Mac, `bundleId`
+if it isn't the app's own. `managedKey: false` turns this off, and `purple.managedKey()` returns the key IT set.
+`proxy: "http://proxy.corp:3128"` uses that proxy and `proxy: false` none; by default the SDK uses `HTTPS_PROXY` and
+`NO_PROXY`, then the computer's own setting.
+
 Run the main process side (`check`, `activate`) in Electron's main process, not a renderer. `npm test` runs the tests;
 see `../README.md` for how every purple SDK behaves.

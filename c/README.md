@@ -24,5 +24,11 @@ purple_update_free(&u);
 purple_free(p);
 ```
 
-Link with `-lcurl`; on macOS also `-framework IOKit -framework CoreFoundation`; on Windows `advapi32`.
+Business deployment: IT can set the key for every computer (see `../README.md`), and `purple_check` activates it
+silently. On Windows, set `cfg.vendor` and `cfg.app_name` (the registry path IT uses:
+`HKLM\SOFTWARE\Policies\<vendor>\<app_name>`); on a Mac, `cfg.bundle_id` if it isn't the app's own.
+`cfg.managed_key_off = 1` turns this off, and `purple_managed_key` returns the key IT set. `cfg.proxy` names a proxy, or
+`"none"` for none; by default libcurl uses `HTTPS_PROXY` and `NO_PROXY`, then the SDK uses the computer's own setting.
+
+Link with `-lcurl`; on macOS also `-framework IOKit -framework CoreFoundation -framework CFNetwork`; on Windows `advapi32`.
 A `purple_t` is not thread-safe. See `../README.md` for how every purple SDK behaves.

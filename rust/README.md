@@ -42,6 +42,14 @@ only for a config it can't use.
 - Offline activation: `offline_request()` gives the request file's text; `import_license_file(text)` opens the license
   file from the customer page.
 
+## Business deployment
+
+IT can set the key for every computer (see `../README.md`), and `check()` activates it silently. On Windows, call
+`.policy("Acme", "Acme Edit")` (the registry path IT uses: `HKLM\SOFTWARE\Policies\Acme\Acme Edit`); on a Mac,
+`.bundle_id("com.acme.edit")`. `.managed_key(false)` turns this off, and `purple.managed_key()` returns the key IT set.
+`.proxy(Proxy::Url(..))` uses that proxy and `.proxy(Proxy::None)` none; by default the SDK uses `HTTPS_PROXY` and
+`NO_PROXY`, then the computer's own setting.
+
 ## Test
 
 ```sh

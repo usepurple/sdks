@@ -28,9 +28,17 @@ public:
 	virtual void Deinitialize() override;
 
 	/** Set up purple. ProductId: the product's page in the dashboard. PublicKeys: Settings, Developers, Signing keys.
-	 *  ApiBase: leave empty for purple's own address, or your domain. Returns false (and logs why) if it can't start. */
+	 *  ApiBase: leave empty for purple's own address, or your domain. Proxy: leave empty for HTTPS_PROXY, then the
+	 *  computer's own setting; "none" to always go direct; or a proxy like "http://proxy.corp:3128". Returns false (and
+	 *  logs why) if it can't start.
+	 *  A license key an IT department sets for the whole company is used automatically (see ManagedKey). On Windows it
+	 *  is read from HKLM\SOFTWARE\Policies\<Company Name>\<Project Name>, from Project Settings, Description. */
 	UFUNCTION(BlueprintCallable, Category = "purple")
-	bool Configure(const FString& ProductId, const TArray<FString>& PublicKeys, const FString& AppVersion, const FString& ApiBase = TEXT(""));
+	bool Configure(const FString& ProductId, const TArray<FString>& PublicKeys, const FString& AppVersion, const FString& ApiBase = TEXT(""), const FString& Proxy = TEXT(""));
+
+	/** The license key IT set for this game on this computer, or empty. Check activates it silently. */
+	UFUNCTION(BlueprintPure, Category = "purple")
+	FString ManagedKey() const;
 
 	UFUNCTION(BlueprintPure, Category = "purple")
 	bool IsConfigured() const;

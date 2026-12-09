@@ -10,14 +10,14 @@ public class Purple : ModuleRules
         PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
         // The C library's files keep their own static helpers, so each compiles on its own.
         bUseUnity = false;
-        PublicDependencyModuleNames.AddRange(new[] { "Core", "CoreUObject", "Engine" });
+        PublicDependencyModuleNames.AddRange(new[] { "Core", "CoreUObject", "Engine", "EngineSettings" });
         PrivateIncludePaths.Add(Path.Combine(ModuleDirectory, "Private", "purple_c", "include"));
 
         if (Target.Platform == UnrealTargetPlatform.Mac)
         {
             // macOS ships libcurl.
             PublicSystemLibraries.Add("curl");
-            PublicFrameworks.AddRange(new[] { "IOKit", "CoreFoundation" });
+            PublicFrameworks.AddRange(new[] { "IOKit", "CoreFoundation", "CFNetwork" });
         }
         else
         {

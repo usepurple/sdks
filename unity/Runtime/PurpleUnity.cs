@@ -19,6 +19,11 @@ namespace UsePurple
                 AppVersion = Application.version,
                 DeviceName = SystemInfo.deviceName,
                 Store = new FileStore(System.IO.Path.Combine(Application.persistentDataPath, "purple-license.json")),
+                // Business deployment: on Windows IT sets the key at HKLM\SOFTWARE\Policies\<Company Name>\<Product Name>
+                // (Project Settings, Player); on a Mac, in a configuration profile for the app's bundle identifier.
+                Vendor = Application.companyName,
+                AppName = Application.productName,
+                BundleId = string.IsNullOrEmpty(Application.identifier) ? null : Application.identifier,
             };
         }
     }

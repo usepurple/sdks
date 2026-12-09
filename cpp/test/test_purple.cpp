@@ -57,6 +57,26 @@ int main(int argc, char **argv) {
         CHECK(!c.deactivate() && !c.check_for_updates().ok, "broken client calls");
     }
 
+    // Business deployment: a key IT set, from the environment or the file next to the saved state.
+    {
+        purple::Config cfg;
+        cfg.product_id = "prod_biz";
+        cfg.public_keys = {key};
+        cfg.app_version = "1.0.0";
+        cfg.store_path = "/tmp/purple-cpp-biz.json";
+        cfg.machine_id = "cpp-biz";
+        unsetenv("PURPLE_LICENSE_KEY");
+        std::remove("/tmp/prod_biz.license-key");
+        purple::Client c(cfg);
+        CHECK(!c.managed_key(), "no managed key");
+        setenv("PURPLE_LICENSE_KEY", " PRPL-ENVV-ENVV-ENVV\n", 1);
+        CHECK(c.managed_key() == std::optional<std::string>("PRPL-ENVV-ENVV-ENVV"), "managed key from the environment");
+        cfg.managed_key = false;
+        purple::Client off(cfg);
+        CHECK(!off.managed_key(), "managed key turned off");
+        unsetenv("PURPLE_LICENSE_KEY");
+    }
+
     // The device id matches every SDK.
     {
         purple::Config cfg;

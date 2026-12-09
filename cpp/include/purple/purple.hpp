@@ -60,6 +60,14 @@ struct Config {
     std::optional<std::string> store_path;     // where to save state; default the user's app-data folder
     std::optional<std::string> machine_id;     // for tests: the raw machine id
     long timeout_seconds = 10;
+    // Business deployment (all optional). A key IT sets is used when the app has none, or a different one: see
+    // Client::managed_key().
+    std::optional<std::string> vendor;         // Windows: HKLM\SOFTWARE\Policies\<vendor>\<app_name>, value LicenseKey
+    std::optional<std::string> app_name;
+    std::optional<std::string> bundle_id;      // Mac: whose managed preferences can set LicenseKey; default the app's own
+    bool managed_key = true;                   // false: don't read a key set by IT
+    std::optional<std::string> proxy;          // empty: HTTPS_PROXY/NO_PROXY, then the computer's setting (Windows, Mac);
+                                               // "none": always direct; or a proxy like "http://proxy.corp:3128"
 };
 
 /// The answer to activate(), check(), status() and the rest.
@@ -151,6 +159,11 @@ public:
         c.store_path = detail::c(config.store_path);
         c.machine_id = detail::c(config.machine_id);
         c.timeout_seconds = config.timeout_seconds;
+        c.vendor = detail::c(config.vendor);
+        c.app_name = detail::c(config.app_name);
+        c.bundle_id = detail::c(config.bundle_id);
+        c.managed_key_off = config.managed_key ? 0 : 1;
+        c.proxy = detail::c(config.proxy);
         char err[256] = {0};
         p_.reset(purple_new(&c, err, sizeof err));
         if (!p_) error_ = err[0] ? err : "purple couldn't start with this configuration.";
@@ -185,6 +198,16 @@ public:
         std::string out = s ? s : "";
         std::free(s);
         return out;
+    }
+
+    /// Business deployment: the license key IT set for this app on this computer, if any. The first of: the Mac's
+    /// managed preferences (key LicenseKey); Windows' HKLM, then HKCU, SOFTWARE\Policies\<vendor>\<app_name>, value
+    /// LicenseKey; the PURPLE_LICENSE_KEY environment variable; a <product_id>.license-key file next to the saved state,
+    /// then in /etc/purple (Mac and Linux) or %ProgramData%\purple (Windows). check() activates it silently.
+    std::optional<std::string> managed_key() {
+        char key[256];
+        if (!p_ || !purple_managed_key(p_.get(), key, sizeof key)) return std::nullopt;
+        return std::string(key);
     }
 
     /// This computer's fingerprint: 64 hex characters, the same in every purple SDK.

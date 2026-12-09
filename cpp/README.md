@@ -63,6 +63,14 @@ audio thread), and `client.release()` when it quits.
 A `Client` is not thread-safe: use it from one thread, or lock around calls. For plugins, check when the plugin loads,
 off the audio thread, and keep the answer for the session.
 
+## Business deployment
+
+IT can set the key for every computer (see `../README.md`), and `check()` activates it silently. On Windows, set
+`config.vendor` and `config.app_name` (the registry path IT uses: `HKLM\SOFTWARE\Policies\<vendor>\<app_name>`); on a
+Mac, `config.bundle_id` if it isn't the app's own. `config.managed_key = false` turns this off, and
+`client.managed_key()` returns the key IT set. `config.proxy` names a proxy, or `"none"` for none; by default the SDK
+uses `HTTPS_PROXY` and `NO_PROXY`, then the computer's own setting.
+
 ## Test
 
 ```sh

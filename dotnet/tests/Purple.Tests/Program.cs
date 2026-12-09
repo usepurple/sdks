@@ -132,6 +132,41 @@ if (args.Length > 1 && File.Exists(args[1]))
 }
 
 // Floating keys, against a local purple with a 1-seat floating key (PURPLE_FLOAT="api|product|key|publicKey").
+// Business deployment: where a key set by IT is found.
+{
+    var bdir = Path.Combine(Path.GetTempPath(), "purple-net-biz-" + Environment.ProcessId);
+    Directory.CreateDirectory(bdir);
+    Environment.SetEnvironmentVariable("PURPLE_LICENSE_KEY", null);
+    Check(PurpleClient.ManagedLicenseKey("prod_b", stateDir: bdir) == null, "no managed key");
+    File.WriteAllText(Path.Combine(bdir, "prod_b.license-key"), "  GOOD-FILE-1234\n");
+    Check(PurpleClient.ManagedLicenseKey("prod_b", stateDir: bdir) == "GOOD-FILE-1234", "managed key from the file");
+    Environment.SetEnvironmentVariable("PURPLE_LICENSE_KEY", "GOOD-ENVV-5678");
+    Check(PurpleClient.ManagedLicenseKey("prod_b", stateDir: bdir) == "GOOD-ENVV-5678", "the environment comes first");
+    Environment.SetEnvironmentVariable("PURPLE_LICENSE_KEY", "has a space");
+    Check(PurpleClient.ManagedLicenseKey("prod_b", stateDir: bdir) == "GOOD-FILE-1234", "junk is ignored");
+    Environment.SetEnvironmentVariable("PURPLE_LICENSE_KEY", null);
+    Directory.Delete(bdir, true);
+}
+
+// Live: a key set by IT is activated silently, through the proxy in PURPLE_TEST_PROXY.
+if (args.Length > 1 && File.Exists(args[1]) && Environment.GetEnvironmentVariable("PURPLE_TEST_PROXY") is string px)
+{
+    var f = JsonDocument.Parse(File.ReadAllText(args[1])).RootElement;
+    var key = f.GetProperty("keys").EnumerateArray().Select(k => k.GetString()!).ToArray()[2];
+    PurpleClient B(string proxy, bool managed = true) => new PurpleClient(new PurpleOptions
+    { ProductId = S(f, "productId"), PublicKeys = new[] { S(f, "publicKey") }, AppVersion = "1.0.0", ApiBase = S(f, "api"), Store = new MemoryStore(), MachineId = "net-biz", Proxy = proxy, ManagedKey = managed, Heartbeat = false });
+    Environment.SetEnvironmentVariable("PURPLE_LICENSE_KEY", key);
+    using var b = B(px);
+    var s = await b.CheckAsync(); Check(s.Valid && s.LicenseKey == key, "IT's key activated silently " + s.Reason + " " + s.Message);
+    Environment.SetEnvironmentVariable("PURPLE_LICENSE_KEY", "PRPL-NOPE-NOPE-NOPE");
+    s = await b.CheckAsync(); Check(s.Valid && s.LicenseKey == key, "a wrong key from IT signs no one out");
+    using var off = B(px, false);
+    Check((await off.CheckAsync()).Reason == LicenseReason.NoLicense, "ManagedKey = false turns it off");
+    Environment.SetEnvironmentVariable("PURPLE_LICENSE_KEY", null);
+    using var dead = B("http://127.0.0.1:1");
+    var d = await dead.ActivateAsync(key); Check(!d.Valid && d.Reason == LicenseReason.Server, "a dead proxy is really used " + d.Reason);
+}
+
 if (Environment.GetEnvironmentVariable("PURPLE_FLOAT") is string fl && fl.Split('|') is { Length: 4 } fp)
 {
     PurpleClient F(string machine) => new PurpleClient(new PurpleOptions { ProductId = fp[1], PublicKeys = new[] { fp[3] }, AppVersion = "1.0.0", ApiBase = fp[0], Store = new MemoryStore(), MachineId = machine, DeviceName = machine });

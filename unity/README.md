@@ -36,6 +36,9 @@ if (!state.Valid) licenseScreen.Show(state.Reason, state.Message);
   store the state and act on it in `Update()`, rather than calling Unity from the event. Call `ReleaseAsync()` when the
   game quits.
 - Copies sold on Steam or another store with its own licensing can skip purple's check there.
+- Business deployment: IT can set the key for every computer (see `../README.md`), and `CheckAsync` activates it
+  silently. On Windows the registry path is `HKLM\SOFTWARE\Policies\<Company Name>\<Product Name>`, from Player
+  Settings; on a Mac, a configuration profile for the app's bundle identifier.
 
 See `../README.md` for how every purple SDK behaves, and `../dotnet/README.md` for the whole API. MIT License.
 Copyright (c) 2026 Fuse Labs.

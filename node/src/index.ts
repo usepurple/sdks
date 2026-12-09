@@ -14,6 +14,9 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync, createWriteStream, rmSync } from "node:fs";
 import { hostname, homedir, platform as osPlatform, arch as osArch, release as osRelease } from "node:os";
 import { dirname, join } from "node:path";
+import { managedLicenseKey, proxyFetch, proxyFor } from "./business.js";
+
+export { managedLicenseKey, proxyFor } from "./business.js";
 
 export const VERSION = "1.0.0";
 const DEFAULT_API = "https://api.usepurple.dev";
@@ -166,8 +169,22 @@ export interface PurpleOptions {
   /** Where to save the key and the last reply. Defaults to a file in the user's app-data folder. In Electron, try
    *  `new FileStore(join(app.getPath("userData"), "license.json"))`. */
   store?: Store;
-  /** For tests or proxies. */
+  /** For tests, or to send requests your own way. When set, the proxy settings below aren't used. */
   fetch?: typeof fetch;
+  /**
+   * Business deployment: a key IT sets is used when the app has none (or a different one). Default true. Set the
+   * places it can come from with bundleId (Mac) and vendor and appName (Windows); the PURPLE_LICENSE_KEY environment
+   * variable and the <productId>.license-key file always work.
+   */
+  managedKey?: boolean;
+  /** Mac: the app's bundle ID, whose managed preferences (a configuration profile) can set LicenseKey. */
+  bundleId?: string;
+  /** Windows: the policy folders, HKLM\SOFTWARE\Policies\<vendor>\<appName>, whose LicenseKey value IT can set. */
+  vendor?: string;
+  appName?: string;
+  /** A proxy address like "http://proxy:8080", or false to never use one. Default: HTTPS_PROXY and NO_PROXY, then the
+   *  computer's own proxy setting (Windows and Mac). */
+  proxy?: string | false;
   /** For tests: the current time. */
   now?: () => Date;
   /** For tests: the raw machine id. */
@@ -272,8 +289,19 @@ export class Purple {
     this.options = { apiBase: DEFAULT_API, deviceName: hostname(), ...o };
     this.options.apiBase = this.options.apiBase.replace(/\/+$/, "");
     this.store = o.store ?? defaultStore(o.productId);
-    this.fetchFn = o.fetch ?? fetch;
+    this.fetchFn = o.fetch ?? ((input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const px = o.proxy === false ? null : o.proxy ?? proxyFor(url);
+      return px ? proxyFetch(px)(input, init) : fetch(input, init);
+    });
     this.now = o.now ?? (() => new Date());
+  }
+
+  /** The license key IT set for this app on this computer (business deployment), or null. */
+  managedKey(): string | null {
+    if (this.options.managedKey === false) return null;
+    const stateDir = this.store instanceof FileStore ? dirname(this.store.path) : undefined;
+    return managedLicenseKey({ productId: this.options.productId, bundleId: this.options.bundleId, vendor: this.options.vendor, appName: this.options.appName, stateDir });
   }
 
   /** This device's fingerprint (the same in every purple SDK). */
@@ -430,7 +458,15 @@ export class Purple {
   }
 
   private async checkOnce(): Promise<LicenseState> {
-    const s = this.load();
+    let s = this.load();
+    // Business deployment: a key IT set wins, and is activated silently the first time it's seen. If it doesn't work,
+    // the key the app already has carries on.
+    const managed = this.managedKey();
+    if (managed && managed !== s.license_key) {
+      const r = await this.activateOnce(managed);
+      if (r.valid || !s.license_key) return r;
+      s = this.load();
+    }
     if (!s.license_key && s.trial) return this.startTrial();
     if (!s.license_key) return this.status();
     if (!s.instance_id) return s.floating ? this.activateOnce(s.license_key) : this.status();
