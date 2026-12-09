@@ -22,7 +22,7 @@ export interface ManagedKeyPlaces {
   productId: string;
   /** Mac: the app's bundle ID, whose managed preferences can hold LicenseKey. */
   bundleId?: string;
-  /** Windows: the folders under HKLM\SOFTWARE\Policies, like "Acme" and "Acme Edit". */
+  /** Windows: the folders under HKLM\SOFTWARE\Policies, like "Sleepy Panda" and "Nap Planner". */
   vendor?: string;
   appName?: string;
   /** The folder the saved state is in. */

@@ -45,8 +45,8 @@ only for a config it can't use.
 ## Business deployment
 
 IT can set the key for every computer (see `../README.md`), and `check()` activates it silently. On Windows, call
-`.policy("Acme", "Acme Edit")` (the registry path IT uses: `HKLM\SOFTWARE\Policies\Acme\Acme Edit`); on a Mac,
-`.bundle_id("com.acme.edit")`. `.managed_key(false)` turns this off, and `purple.managed_key()` returns the key IT set.
+`.policy("Sleepy Panda", "Nap Planner")` (the registry path IT uses: `HKLM\SOFTWARE\Policies\Sleepy Panda\Nap Planner`); on a Mac,
+`.bundle_id("com.sleepypanda.napplanner")`. `.managed_key(false)` turns this off, and `purple.managed_key()` returns the key IT set.
 `.proxy(Proxy::Url(..))` uses that proxy and `.proxy(Proxy::None)` none; by default the SDK uses `HTTPS_PROXY` and
 `NO_PROXY`, then the computer's own setting.
 
