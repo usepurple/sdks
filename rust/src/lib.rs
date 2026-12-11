@@ -113,19 +113,28 @@ impl fmt::Display for Reason {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct License {
+    #[serde(deserialize_with = "null_as_default")]
     pub license_id: String,
+    #[serde(deserialize_with = "null_as_default")]
     pub product_id: String,
+    #[serde(deserialize_with = "null_as_default")]
     pub tier_id: String,
+    #[serde(deserialize_with = "null_as_default")]
     pub tier: String,
     /// active, inactive, expired or disabled.
+    #[serde(deserialize_with = "null_as_default")]
     pub status: String,
+    #[serde(deserialize_with = "null_as_default")]
     pub valid: bool,
     pub instance_id: Option<String>,
     pub device: Option<String>,
     /// None is unlimited.
     pub activation_limit: Option<u64>,
+    #[serde(deserialize_with = "null_as_default")]
     pub activation_usage: u64,
+    #[serde(deserialize_with = "null_as_default")]
     pub registered: bool,
+    #[serde(deserialize_with = "null_as_default")]
     pub registration_required: bool,
     pub expires_at: Option<String>,
     pub subscription_status: Option<String>,
@@ -134,17 +143,24 @@ pub struct License {
     pub version_major_max: Option<u64>,
     pub keep_versions_released_before: Option<String>,
     pub launch_limit: Option<u64>,
+    #[serde(deserialize_with = "null_as_default")]
     pub launches_used: u64,
     pub launches_left: Option<u64>,
+    #[serde(deserialize_with = "null_as_default")]
     pub checked_at: String,
+    #[serde(deserialize_with = "null_as_default")]
     pub valid_until: String,
+    #[serde(deserialize_with = "null_as_default")]
     pub test_mode: bool,
     /// A free trial ([`Purple::start_trial`]), not a bought key. It ends at `expires_at`.
+    #[serde(deserialize_with = "null_as_default")]
     pub trial: bool,
     /// A license file from offline activation.
+    #[serde(deserialize_with = "null_as_default")]
     pub offline_activation: bool,
     /// A floating key: this reply holds a seat until `lease_expires_at`. Call [`Purple::check`] every
     /// `heartbeat_seconds` while the app runs, and [`Purple::release`] when it quits.
+    #[serde(deserialize_with = "null_as_default")]
     pub floating: bool,
     pub lease_expires_at: Option<String>,
     pub heartbeat_seconds: Option<u64>,
@@ -152,6 +168,14 @@ pub struct License {
     pub error_code: Option<String>,
     #[serde(skip)]
     pub raw: Value,
+}
+
+fn null_as_default<'de, D, T>(d: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
 }
 
 /// The answer to every license call.

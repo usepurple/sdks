@@ -431,7 +431,8 @@ export class Purple {
     if (!verifySignature(payload, signature, this.options.publicKeys)) return { ...base, valid: false, reason: "bad_signature", license: null, validUntil: null };
     const lic = decodePayload(payload);
     if (!lic) return { ...base, valid: false, reason: "bad_signature", license: null, validUntil: null };
-    const validUntil = new Date(lic.valid_until);
+    const parsedUntil = new Date(lic.valid_until);
+    const validUntil = Number.isNaN(parsedUntil.getTime()) ? null : parsedUntil;
     const out = (valid: boolean, reason: Reason | null): LicenseState => ({ ...base, valid, reason, license: lic, validUntil });
     if (lic.product_id !== this.options.productId) return out(false, "wrong_product");
     // A "no" from purple (suspended, expired) comes without an instance, so it's decided before the device checks.
@@ -443,7 +444,7 @@ export class Purple {
     const latest = Math.max(Date.parse(s.latest_seen ?? "") || 0, Date.parse(lic.checked_at) || 0);
     if (offline && now.getTime() < latest - DAY) return out(false, "clock_changed");
     if (now.getTime() > latest) { s.latest_seen = now.toISOString(); this.save(s); }
-    if (offline && now > validUntil) return out(false, lic.launch_limit !== null ? "not_activated" : "offline_too_long");
+    if (offline && (!validUntil || now > validUntil)) return out(false, lic.launch_limit != null ? "not_activated" : "offline_too_long");
     return out(true, null);
   }
 

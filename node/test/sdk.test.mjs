@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, mkdtempSync, rmSync, statSync } from "node:fs";
-import { createHash } from "node:crypto";
+import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -39,6 +39,26 @@ test("shared vector: offline decisions", () => {
   assert.equal(wrongProduct.status().reason, "wrong_product");
   const s = JSON.parse(store.read()); s.payload = V.signature.tampered_payload; store.write(JSON.stringify(s));
   assert.equal(mk("2026-12-17T00:00:00Z").status().reason, "bad_signature");
+});
+test("offline checks refuse a reply without a usable valid_until", () => {
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const pub = Buffer.from(publicKey.export({ format: "jwk" }).x, "base64url").toString("base64");
+  const run = (changes) => {
+    const lic = { ...V.license, ...changes };
+    for (const k of Object.keys(lic)) if (lic[k] === undefined) delete lic[k];
+    const payload = Buffer.from(JSON.stringify(lic)).toString("base64url");
+    const signature = sign(null, Buffer.from(payload, "utf8"), privateKey).toString("base64url");
+    const store = new MemoryStore();
+    store.write(JSON.stringify({ v: 1, license_key: "K", instance_id: "inst-1", payload, signature, latest_seen: null, beta: false, beta_allowed: null }));
+    return new Purple({ productId: "prod_test", publicKeys: [pub], appVersion: "1.0.0", store, machineId: "abc-123", now: () => new Date("2026-12-05T00:00:00Z") }).status();
+  };
+  assert.equal(run({}).valid, true);
+  assert.equal(run({ valid_until: undefined }).reason, "offline_too_long");
+  assert.equal(run({ valid_until: "soon" }).reason, "offline_too_long");
+  assert.equal(run({ valid_until: null }).reason, "offline_too_long");
+  assert.equal(run({ valid_until: undefined, launch_limit: undefined }).reason, "offline_too_long");
+  assert.equal(run({ valid_until: undefined, launch_limit: 5 }).reason, "not_activated");
+  assert.equal(run({ valid_until: "soon" }).validUntil, null);
 });
 test("offline activation: request file and license file", () => {
   const store = new MemoryStore();

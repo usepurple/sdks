@@ -122,3 +122,19 @@ fn protected_content_vector() {
     assert_eq!(usepurple::open_sealed(secret, inst, &v["sealed"]).unwrap(), v["plaintext"].as_str().unwrap());
     assert!(usepurple::open_sealed(secret, "another-instance", &v["sealed"]).is_err());
 }
+
+#[test]
+fn payload_with_null_fields_decodes() {
+    use base64::Engine;
+    let mut lic = vectors()["license"].clone();
+    for k in ["tier_id", "tier", "checked_at", "activation_usage", "registered"] {
+        lic[k] = Value::Null;
+    }
+    let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(lic.to_string());
+    let decoded = usepurple::decode_payload(&payload).expect("decodes");
+    assert_eq!(decoded.product_id, "prod_test");
+    assert_eq!(decoded.tier_id, "");
+    assert_eq!(decoded.tier, "");
+    assert_eq!(decoded.activation_usage, 0);
+    assert!(!decoded.registered);
+}
