@@ -510,12 +510,21 @@ purple_t *purple_new(const purple_config *cfg, char *err, size_t err_len) {
     if (!cfg || !cfg->product_id || !*cfg->product_id) { if (err) copy(err, err_len, "purple: product_id is required."); return NULL; }
     if (!cfg->public_keys || !cfg->public_key_count) { if (err) copy(err, err_len, "purple: add your public signing key (Settings, Developers) to public_keys."); return NULL; }
     if (!cfg->app_version || !*cfg->app_version) { if (err) copy(err, err_len, "purple: app_version is required."); return NULL; }
+    for (i = 0; i < cfg->public_key_count; i++) {
+        uint8_t pk[32 + 4];
+        if (!cfg->public_keys[i] || pp_b64_decode(cfg->public_keys[i], pk, sizeof pk) != 32) { if (err) copy(err, err_len, "purple: a public key isn't a purple signing key. Copy it again from Settings, Developers, Signing keys."); return NULL; }
+    }
     p = (purple_t *)calloc(1, sizeof *p);
     p->product_id = strdup(cfg->product_id);
     p->app_version = strdup(cfg->app_version);
     p->app_released_at = dup_or_null(cfg->app_released_at);
     p->api_base = strdup(cfg->api_base && *cfg->api_base ? cfg->api_base : DEFAULT_API);
-    { size_t n = strlen(p->api_base); while (n && p->api_base[n - 1] == '/') p->api_base[--n] = 0; }
+    {
+        size_t n = strlen(p->api_base);
+        while (n && p->api_base[n - 1] == '/') p->api_base[--n] = 0;
+        if (n >= 3 && !strcmp(p->api_base + n - 3, "/v1")) { n -= 3; p->api_base[n] = 0; }
+        while (n && p->api_base[n - 1] == '/') p->api_base[--n] = 0;
+    }
     if (cfg->device_name && *cfg->device_name) p->device_name = strdup(cfg->device_name);
     else {
         char host[256] = "Computer";

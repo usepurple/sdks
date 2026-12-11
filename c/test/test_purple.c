@@ -89,6 +89,7 @@ static void shared_vectors(const char *dir) {
         s = purple_status(p); CHECK(s.reason == PURPLE_WRONG_PRODUCT, "wrong product (%s)", purple_reason_name(s.reason)); purple_free(p);
         cfg.product_id = "prod_test"; cfg.public_keys = keys + 1; p = purple_new(&cfg, err, sizeof err);
         s = purple_status(p); CHECK(s.reason == PURPLE_BAD_SIGNATURE, "bad signature (%s)", purple_reason_name(s.reason)); purple_free(p);
+        { const char *bad[2] = {"not-a-key", "MCowBQYDK2VwAyEAGb9ECWmEzf6FQbrBZ9w7lshQhqowtrbLDFw4rXAxZuE="}; size_t b; for (b = 0; b < 2; b++) { cfg.public_keys = bad + b; CHECK(purple_new(&cfg, err, sizeof err) == NULL && strstr(err, "signing key"), "malformed key %d refused", (int)b); } }
         cfg.public_key_count = 0; CHECK(purple_new(&cfg, err, sizeof err) == NULL && strstr(err, "public signing key"), "keys required");
         remove(store);
     }
@@ -236,7 +237,7 @@ static void managed(void) {
     purple_config cfg;
     purple_t *p;
     char err[256], key[256];
-    const char *pubk[1] = {"MCowBQYDK2VwAyEAGb9ECWmEzf6FQbrBZ9w7lshQhqowtrbLDFw4rXAxZuE="};
+    const char *pubk[1] = {"Vmj8YP//FVNs/GWWjzZeJqt4JJcQpCemblETWwbbH58="};
     memset(&cfg, 0, sizeof cfg);
     cfg.product_id = "prod_biz"; cfg.public_keys = pubk; cfg.public_key_count = 1; cfg.app_version = "1.0.0";
     cfg.store_path = "/tmp/purple-c-biz/state.json"; cfg.machine_id = "c-biz";

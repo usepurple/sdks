@@ -19,14 +19,29 @@ static_assert(static_cast<int>(EPurpleReason::Ok) == PURPLE_OK && static_cast<in
 class FPurpleHandle
 {
 public:
-	explicit FPurpleHandle(purple_t* InP) : P(InP) {}
-	~FPurpleHandle() { purple_free(P); }
+	FPurpleHandle(purple_t* InP, purple_t* InR) : P(InP), R(InR) {}
+	~FPurpleHandle() { purple_free(P); purple_free(R); }
 	purple_t* P;
+	purple_t* R;
+	FCriticalSection ReadLock;
 	/** A purple_t isn't thread-safe: one call at a time. */
 	FCriticalSection Lock;
 };
 
 static FString Str(const char* S) { return UTF8_TO_TCHAR(S ? S : ""); }
+
+template <typename FWork>
+static auto Quick(FPurpleHandle& H, FWork Work)
+{
+	if (H.Lock.TryLock())
+	{
+		auto Result = Work(H.P);
+		H.Lock.Unlock();
+		return Result;
+	}
+	FScopeLock L(&H.ReadLock);
+	return Work(H.R);
+}
 
 static FPurpleState ToState(const purple_state& S)
 {
@@ -109,13 +124,15 @@ bool UPurpleSubsystem::Configure(const FString& ProductId, const TArray<FString>
 	C.proxy = Proxy.IsEmpty() ? nullptr : reinterpret_cast<const char*>(ProxyU.Get());
 	char Err[256] = {0};
 	purple_t* P = purple_new(&C, Err, sizeof Err);
-	if (!P)
+	purple_t* R = P ? purple_new(&C, Err, sizeof Err) : nullptr;
+	if (!P || !R)
 	{
+		purple_free(P);
 		UE_LOG(LogPurple, Error, TEXT("%s"), *Str(Err));
 		Handle.Reset();
 		return false;
 	}
-	Handle = MakeShared<FPurpleHandle, ESPMode::ThreadSafe>(P);
+	Handle = MakeShared<FPurpleHandle, ESPMode::ThreadSafe>(P, R);
 	return true;
 }
 
@@ -124,36 +141,42 @@ bool UPurpleSubsystem::IsConfigured() const { return Handle.IsValid(); }
 FString UPurpleSubsystem::ManagedKey() const
 {
 	if (!Handle) return FString();
-	FScopeLock L(&Handle->Lock);
-	char Key[256] = {0};
-	return purple_managed_key(Handle->P, Key, sizeof Key) ? Str(Key) : FString();
+	return Quick(*Handle, [](purple_t* P)
+	{
+		char Key[256] = {0};
+		return purple_managed_key(P, Key, sizeof Key) ? Str(Key) : FString();
+	});
 }
 
 FString UPurpleSubsystem::ProtectedValue(const FString& Name) const
 {
 	if (!Handle) return FString();
-	FScopeLock L(&Handle->Lock);
-	TArray<char> Out;
-	Out.SetNumZeroed(64 * 1024 + 1);
-	const long N = purple_protected_value(Handle->P, TCHAR_TO_UTF8(*Name), Out.GetData(), Out.Num());
-	return N > 0 ? Str(Out.GetData()) : FString();
+	const FTCHARToUTF8 Key(*Name);
+	return Quick(*Handle, [&Key](purple_t* P)
+	{
+		TArray<char> Out;
+		Out.SetNumZeroed(64 * 1024 + 1);
+		const long N = purple_protected_value(P, reinterpret_cast<const char*>(Key.Get()), Out.GetData(), Out.Num());
+		return N > 0 ? Str(Out.GetData()) : FString();
+	});
 }
 
 FString UPurpleSubsystem::DeviceId() const
 {
 	if (!Handle) return FString();
-	FScopeLock L(&Handle->Lock);
-	return Str(purple_device_id(Handle->P));
+	return Quick(*Handle, [](purple_t* P) { return Str(purple_device_id(P)); });
 }
 
 FString UPurpleSubsystem::OfflineRequest() const
 {
 	if (!Handle) return FString();
-	FScopeLock L(&Handle->Lock);
-	char* Request = purple_offline_request(Handle->P);
-	const FString Text = Str(Request);
-	free(Request);
-	return Text;
+	return Quick(*Handle, [](purple_t* P)
+	{
+		char* Request = purple_offline_request(P);
+		const FString Text = Str(Request);
+		free(Request);
+		return Text;
+	});
 }
 
 FPurpleState UPurpleSubsystem::ImportLicenseFile(const FString& Text)
@@ -189,15 +212,13 @@ void UPurpleSubsystem::SetBeta(bool bOn)
 bool UPurpleSubsystem::IsBeta() const
 {
 	if (!Handle) return false;
-	FScopeLock L(&Handle->Lock);
-	return purple_beta(Handle->P) == 1;
+	return Quick(*Handle, [](purple_t* P) { return purple_beta(P) == 1; });
 }
 
 int32 UPurpleSubsystem::BetaAllowed() const
 {
 	if (!Handle) return -1;
-	FScopeLock L(&Handle->Lock);
-	return static_cast<int32>(purple_beta_allowed(Handle->P));
+	return Quick(*Handle, [](purple_t* P) { return static_cast<int32>(purple_beta_allowed(P)); });
 }
 
 void UPurpleSubsystem::CheckForUpdates(FOnPurpleUpdateChecked Done)
@@ -235,11 +256,7 @@ FPurpleState UPurpleSubsystem::NotConfigured() const
 FPurpleState UPurpleSubsystem::Status()
 {
 	if (!Handle) return NotConfigured();
-	FPurpleState S;
-	{
-		FScopeLock L(&Handle->Lock);
-		S = ToState(purple_status(Handle->P));
-	}
+	const FPurpleState S = Quick(*Handle, [](purple_t* P) { return ToState(purple_status(P)); });
 	Received(S);
 	return S;
 }
@@ -362,9 +379,11 @@ void UPurpleSubsystem::Deinitialize()
 	// Floating keys: give the seat back as the game quits, so another computer can use it right away.
 	if (Handle && LastState.bFloating && LastState.bValid)
 	{
-		FScopeLock L(&Handle->Lock);
-		char Msg[256] = {0};
-		purple_release(Handle->P, Msg, sizeof Msg);
+		Quick(*Handle, [](purple_t* P)
+		{
+			char Msg[256] = {0};
+			return purple_release(P, Msg, sizeof Msg);
+		});
 	}
 	Handle.Reset();
 	Super::Deinitialize();
