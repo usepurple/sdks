@@ -3,6 +3,7 @@
   "version": "1.0.0",
   "description": "purple licensing and updates for Electron and Node apps: activation, offline checks with signed replies, device identity, update checks and a Beta toggle.",
   "license": "MIT",
+  "author": "Fuse Labs <support@fuselabssoftware.com>",
   "type": "module",
   "main": "./dist/index.cjs",
   "module": "./dist/index.js",
@@ -14,8 +15,12 @@
   "engines": { "node": ">=18.17" },
   "scripts": {
     "build": "tsc -p tsconfig.json && node build-cjs.mjs",
-    "test": "npm run build && node --test test/*.test.mjs"
+    "test": "npm run build && node --test test/*.test.mjs",
+    "prepublishOnly": "npm run build"
   },
   "homepage": "https://usepurple.dev",
-  "keywords": ["licensing", "license-keys", "electron", "updates", "purple"]
+  "repository": { "type": "git", "url": "git+https://github.com/usepurple/sdks.git", "directory": "node" },
+  "bugs": { "url": "https://github.com/usepurple/sdks/issues" },
+  "keywords": ["licensing", "license-keys", "electron", "updates", "purple"],
+  "publishConfig": { "access": "public" }
 }

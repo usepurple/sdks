@@ -8,11 +8,20 @@
     <AssemblyName>UsePurple</AssemblyName>
     <PackageId>UsePurple.Sdk</PackageId>
     <Version>1.0.0</Version>
-    <Authors>purple</Authors>
+    <Authors>Fuse Labs</Authors>
+    <Company>Fuse Labs</Company>
+    <Copyright>Copyright (c) 2026 Fuse Labs</Copyright>
     <Description>purple licensing and updates: activation, offline checks with signed replies (Ed25519), device identity, update checks and a Beta toggle.</Description>
-    <PackageProjectUrl>https://usepurple.dev</PackageProjectUrl>
+    <PackageProjectUrl>https://usepurple.dev/sdks/dotnet</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/usepurple/sdks</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageTags>licensing;license-key;activation;ed25519;updates</PackageTags>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <NoWarn>CS1591</NoWarn>
   </PropertyGroup>
+  <ItemGroup>
+    <None Include="../../README.md" Pack="true" PackagePath="/" />
+  </ItemGroup>
 </Project>

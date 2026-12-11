@@ -7,6 +7,7 @@ description = "purple licensing for Rust apps, Tauri apps and command-line tools
 license = "MIT"
 authors = ["Fuse Labs <support@fuselabssoftware.com>"]
 homepage = "https://usepurple.dev/sdks/rust"
+repository = "https://github.com/usepurple/sdks"
 documentation = "https://docs.rs/usepurple"
 readme = "README.md"
 keywords = ["licensing", "license-key", "activation", "ed25519", "updates"]

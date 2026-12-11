@@ -13,7 +13,7 @@ keep working offline with signed replies, plus free trials, floating seats and a
 | [Rust](rust/) | Rust apps, Tauri apps and command-line tools | `cargo add usepurple` |
 | [Python](python/) | Python 3.9+ apps and tools | `pip install usepurple` |
 | [Unity](unity/) | Unity 2021.3+ games and apps, Mono and IL2CPP | Package Manager: `https://github.com/usepurple/sdks.git?path=unity` |
-| [Unreal Engine](unreal/) | Unreal Engine 5.3+ games and apps, C++ and Blueprints | Copy `unreal/Purple` into your project's `Plugins/` |
+| [Unreal Engine](unreal/) | Unreal Engine 5.3+ games and apps, C++ and Blueprints | The zip on the [latest release](https://github.com/usepurple/sdks/releases/latest), or copy `unreal/Purple`, into your project's `Plugins/` |
 
 Docs: [usepurple.dev/docs](https://usepurple.dev/docs/). Every SDK works the same way, described below, so an app can
 move between them, and they all pass the same test vectors in [`testdata/`](testdata/). Security reports:

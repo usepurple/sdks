@@ -30,3 +30,5 @@ fast = ["cryptography>=41"]
 [project.urls]
 Homepage = "https://usepurple.dev/sdks/python"
 Documentation = "https://usepurple.dev/docs/"
+Source = "https://github.com/usepurple/sdks/tree/main/python"
+Issues = "https://github.com/usepurple/sdks/issues"
