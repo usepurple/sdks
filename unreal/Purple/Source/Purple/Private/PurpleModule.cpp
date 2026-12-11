@@ -1,3 +1,3 @@
-#include "Purple.h"
+#include "Modules/ModuleManager.h"
 
-IMPLEMENT_MODULE(FPurpleModule, Purple)
+IMPLEMENT_MODULE(FDefaultModuleImpl, Purple)

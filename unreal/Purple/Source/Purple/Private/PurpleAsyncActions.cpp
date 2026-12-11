@@ -107,3 +107,31 @@ void UPurpleDoneAction::Activate()
 	if (bRelease) Purple->Release(MoveTemp(Then));
 	else Purple->Deactivate(MoveTemp(Then));
 }
+
+UPurpleUpdateAction* UPurpleUpdateAction::CheckForUpdates(UObject* WorldContextObject)
+{
+	UPurpleUpdateAction* A = NewObject<UPurpleUpdateAction>();
+	A->RegisterWithGameInstance(WorldContextObject);
+	A->World = WorldContextObject;
+	return A;
+}
+
+void UPurpleUpdateAction::Activate()
+{
+	UPurpleSubsystem* Purple = SubsystemFor(World.Get());
+	TWeakObjectPtr<UPurpleUpdateAction> Self(this);
+	FOnPurpleUpdateChecked Then = FOnPurpleUpdateChecked::CreateLambda([Self](const FPurpleUpdate& Update)
+	{
+		if (!Self.IsValid()) return;
+		Self->Done.Broadcast(Update);
+		Self->SetReadyToDestroy();
+	});
+	if (!Purple)
+	{
+		FPurpleUpdate Update;
+		Update.Error = TEXT("purple isn't available here: there's no game instance.");
+		Then.Execute(Update);
+		return;
+	}
+	Purple->CheckForUpdates(MoveTemp(Then));
+}

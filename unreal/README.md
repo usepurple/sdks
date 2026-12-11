@@ -26,12 +26,12 @@ void AMyGameMode::OnLicense(const FPurpleState& State)
 ```
 
 `Activate(Key, Done)`, `StartTrial(Done)`, `Release(Done)` and `Deactivate(Done)` work the same way; `Status()` answers
-straight away from the saved reply.
+straight away from the saved reply. `Forget()` drops the key on this computer without telling purple.
 
 ## Blueprints
 
 Call **Configure** (on the purple subsystem) once, then use the **Check License**, **Activate License**, **Start
-Trial**, **Release Seat** and **Deactivate License** nodes: each has a Done pin with the answer. Bind **On License
+Trial**, **Release Seat**, **Deactivate License** and **Check For Updates** nodes: each has a Done pin with the answer. Bind **On License
 Changed** to hear about every change, including automatic check-ins.
 
 ## How it behaves
@@ -47,6 +47,26 @@ Changed** to hear about every change, including automatic check-ins.
 
 The C library inside (`Source/Purple/Private/purple_c`) is a copy of `../c`, refreshed for each release. See
 `../README.md` for how every purple SDK behaves. MIT License. Copyright (c) 2026 Fuse Labs.
+
+## Updates
+
+```cpp
+Purple->CheckForUpdates(FOnPurpleUpdateChecked::CreateUObject(this, &AMyGameMode::OnUpdate));
+
+void AMyGameMode::OnUpdate(const FPurpleUpdate& Update)
+{
+    if (Update.bAvailable) ShowUpdateNotice(Update.Version, Update.PageUrl, Update.bCritical);
+}
+```
+
+`SetBeta(true)` switches to the beta channel, saved on this computer; show that toggle only when `BetaAllowed()` is 1.
+For an in-app download, `Url` is the file and `Sha256` its checksum to compare before installing it.
+
+## Computers that never go online
+
+`OfflineRequest()` gives this computer's activation request as text to save to a file. The player uploads it on their
+customer page from any computer that's online and gets a license file back; pass its text to `ImportLicenseFile(Text)`,
+which checks it and saves it like an online activation.
 
 ## Protected content
 

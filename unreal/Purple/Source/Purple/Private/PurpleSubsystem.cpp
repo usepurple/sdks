@@ -8,6 +8,8 @@
 #include "Misc/ScopeLock.h"
 #include "purple.h"
 
+#include <stdlib.h>
+
 DEFINE_LOG_CATEGORY_STATIC(LogPurple, Log, All);
 
 static_assert(static_cast<int>(EPurpleReason::Ok) == PURPLE_OK && static_cast<int>(EPurpleReason::Tampered) == PURPLE_TAMPERED,
@@ -47,6 +49,30 @@ static FPurpleState ToState(const purple_state& S)
 	R.HeartbeatSeconds = static_cast<int32>(S.heartbeat_seconds);
 	R.bTestMode = S.test_mode != 0;
 	R.LicenseJson = Str(S.license_json);
+	return R;
+}
+
+static FPurpleUpdate ToUpdate(const purple_update& U)
+{
+	FPurpleUpdate R;
+	R.bAvailable = U.available != 0;
+	R.bBetaAllowed = U.beta_allowed != 0;
+	R.Channel = Str(U.channel);
+	R.Version = Str(U.version);
+	R.Build = Str(U.build);
+	R.ReleasedAt = Str(U.released_at);
+	R.Install = Str(U.install);
+	R.bCritical = U.critical != 0;
+	R.PageUrl = Str(U.page_url);
+	R.Url = Str(U.url);
+	R.Filename = Str(U.filename);
+	R.Size = static_cast<int64>(U.size);
+	R.Sha256 = Str(U.sha256);
+	R.BlockedVersion = Str(U.blocked_version);
+	R.BlockedMessage = Str(U.blocked_message);
+	R.Error = Str(U.error);
+	R.Notes = Str(U.notes);
+	R.NotesHtml = Str(U.notes_html);
 	return R;
 }
 
@@ -118,6 +144,83 @@ FString UPurpleSubsystem::DeviceId() const
 	if (!Handle) return FString();
 	FScopeLock L(&Handle->Lock);
 	return Str(purple_device_id(Handle->P));
+}
+
+FString UPurpleSubsystem::OfflineRequest() const
+{
+	if (!Handle) return FString();
+	FScopeLock L(&Handle->Lock);
+	char* Request = purple_offline_request(Handle->P);
+	const FString Text = Str(Request);
+	free(Request);
+	return Text;
+}
+
+FPurpleState UPurpleSubsystem::ImportLicenseFile(const FString& Text)
+{
+	if (!Handle) return NotConfigured();
+	FPurpleState S;
+	{
+		const FTCHARToUTF8 U(*Text);
+		FScopeLock L(&Handle->Lock);
+		S = ToState(purple_import_license_file(Handle->P, reinterpret_cast<const char*>(U.Get())));
+	}
+	Received(S);
+	return S;
+}
+
+void UPurpleSubsystem::Forget()
+{
+	if (!Handle) return;
+	{
+		FScopeLock L(&Handle->Lock);
+		purple_forget(Handle->P);
+	}
+	Status();
+}
+
+void UPurpleSubsystem::SetBeta(bool bOn)
+{
+	if (!Handle) return;
+	FScopeLock L(&Handle->Lock);
+	purple_set_beta(Handle->P, bOn ? 1 : 0);
+}
+
+bool UPurpleSubsystem::IsBeta() const
+{
+	if (!Handle) return false;
+	FScopeLock L(&Handle->Lock);
+	return purple_beta(Handle->P) == 1;
+}
+
+int32 UPurpleSubsystem::BetaAllowed() const
+{
+	if (!Handle) return -1;
+	FScopeLock L(&Handle->Lock);
+	return static_cast<int32>(purple_beta_allowed(Handle->P));
+}
+
+void UPurpleSubsystem::CheckForUpdates(FOnPurpleUpdateChecked Done)
+{
+	if (!Handle)
+	{
+		FPurpleUpdate Update;
+		Update.Error = NotConfigured().Message;
+		Done.ExecuteIfBound(Update);
+		return;
+	}
+	TSharedPtr<FPurpleHandle, ESPMode::ThreadSafe> H = Handle;
+	Async(EAsyncExecution::ThreadPool, [H, Done = MoveTemp(Done)]() mutable
+	{
+		FPurpleUpdate Update;
+		{
+			FScopeLock L(&H->Lock);
+			purple_update U = purple_check_for_updates(H->P, -1, nullptr, nullptr);
+			Update = ToUpdate(U);
+			purple_update_free(&U);
+		}
+		AsyncTask(ENamedThreads::GameThread, [Update, Done = MoveTemp(Done)]() { Done.ExecuteIfBound(Update); });
+	});
 }
 
 FPurpleState UPurpleSubsystem::NotConfigured() const

@@ -67,11 +67,30 @@ public:
 	UFUNCTION(BlueprintPure, Category = "purple")
 	FPurpleState GetLastState() const { return LastState; }
 
+	UFUNCTION(BlueprintCallable, Category = "purple", meta = (ToolTip = "Offline activation for a computer that never goes online: this computer's activation request, as text to save to a file. The player uploads it on their customer page from any computer that's online and gets a license file back."))
+	FString OfflineRequest() const;
+
+	UFUNCTION(BlueprintCallable, Category = "purple", meta = (ToolTip = "Offline activation: the license file's text. It's checked (signature, product, this computer) and, if it's good, saved like an online activation."))
+	FPurpleState ImportLicenseFile(const FString& Text);
+
+	UFUNCTION(BlueprintCallable, Category = "purple", meta = (ToolTip = "Forget the key on this computer without telling purple."))
+	void Forget();
+
+	void CheckForUpdates(FOnPurpleUpdateChecked Done);
+
+	UFUNCTION(BlueprintCallable, Category = "purple", meta = (ToolTip = "The game's Beta toggle, saved on this computer. Check For Updates uses it."))
+	void SetBeta(bool bOn);
+
+	UFUNCTION(BlueprintPure, Category = "purple", meta = (ToolTip = "Whether the Beta toggle is on."))
+	bool IsBeta() const;
+
+	UFUNCTION(BlueprintPure, Category = "purple", meta = (ToolTip = "1 when the Beta toggle may be shown, 0 when not, and -1 before the first update check."))
+	int32 BetaAllowed() const;
+
 	/** This computer's fingerprint, the same in every purple SDK. */
 	UFUNCTION(BlueprintPure, Category = "purple")
 	FString DeviceId() const;
 
-	DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnPurpleStateChanged, const FPurpleState&, State);
 	/** Whenever an answer says something different about whether the game is licensed, including automatic check-ins
 	 *  of floating keys (the seat was lost, or taken back). */
 	UPROPERTY(BlueprintAssignable, Category = "purple")

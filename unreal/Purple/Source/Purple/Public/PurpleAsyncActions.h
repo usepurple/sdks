@@ -7,6 +7,7 @@
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FPurpleStatePin, const FPurpleState&, State);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FPurpleDonePin, bool, bOk, const FString&, Message);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FPurpleUpdatePin, const FPurpleUpdate&, Update);
 
 /** Blueprint nodes for Check, Activate and Start Trial: they run off the game thread and fire Done with the answer. */
 UCLASS()
@@ -61,4 +62,22 @@ public:
 private:
 	TWeakObjectPtr<UObject> World;
 	bool bRelease = true;
+};
+
+UCLASS(meta = (ToolTip = "The Blueprint node for Check For Updates."))
+class PURPLE_API UPurpleUpdateAction : public UBlueprintAsyncActionBase
+{
+	GENERATED_BODY()
+
+public:
+	UPROPERTY(BlueprintAssignable)
+	FPurpleUpdatePin Done;
+
+	UFUNCTION(BlueprintCallable, Category = "purple", meta = (BlueprintInternalUseOnly = "true", WorldContext = "WorldContextObject", DisplayName = "Check For Updates", ToolTip = "Ask purple whether there's a newer version this copy may have, on the channel the Beta toggle picks."))
+	static UPurpleUpdateAction* CheckForUpdates(UObject* WorldContextObject);
+
+	virtual void Activate() override;
+
+private:
+	TWeakObjectPtr<UObject> World;
 };

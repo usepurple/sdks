@@ -100,5 +100,67 @@ struct PURPLE_API FPurpleState
 	FString LicenseJson;
 };
 
+USTRUCT(BlueprintType, meta = (ToolTip = "The answer to Check For Updates."))
+struct PURPLE_API FPurpleUpdate
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "purple", meta = (ToolTip = "A newer version this copy may have."))
+	bool bAvailable = false;
+
+	UPROPERTY(BlueprintReadOnly, Category = "purple", meta = (ToolTip = "Show the Beta toggle only when this is true."))
+	bool bBetaAllowed = false;
+
+	UPROPERTY(BlueprintReadOnly, Category = "purple", meta = (ToolTip = "stable or beta."))
+	FString Channel;
+
+	UPROPERTY(BlueprintReadOnly, Category = "purple")
+	FString Version;
+
+	UPROPERTY(BlueprintReadOnly, Category = "purple")
+	FString Build;
+
+	UPROPERTY(BlueprintReadOnly, Category = "purple")
+	FString ReleasedAt;
+
+	UPROPERTY(BlueprintReadOnly, Category = "purple", meta = (ToolTip = "in_app: download and install the file. manual: open PageUrl for the player."))
+	FString Install;
+
+	UPROPERTY(BlueprintReadOnly, Category = "purple", meta = (ToolTip = "The player must update before playing again."))
+	bool bCritical = false;
+
+	UPROPERTY(BlueprintReadOnly, Category = "purple")
+	FString PageUrl;
+
+	UPROPERTY(BlueprintReadOnly, Category = "purple", meta = (ToolTip = "The file, or empty for manual updates without a file."))
+	FString Url;
+
+	UPROPERTY(BlueprintReadOnly, Category = "purple")
+	FString Filename;
+
+	UPROPERTY(BlueprintReadOnly, Category = "purple", meta = (ToolTip = "The file's size in bytes."))
+	int64 Size = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "purple", meta = (ToolTip = "The file's SHA-256, to check the download."))
+	FString Sha256;
+
+	UPROPERTY(BlueprintReadOnly, Category = "purple", meta = (ToolTip = "A newer version the key doesn't cover."))
+	FString BlockedVersion;
+
+	UPROPERTY(BlueprintReadOnly, Category = "purple")
+	FString BlockedMessage;
+
+	UPROPERTY(BlueprintReadOnly, Category = "purple", meta = (ToolTip = "Why the check failed, if it did."))
+	FString Error;
+
+	UPROPERTY(BlueprintReadOnly, Category = "purple", meta = (ToolTip = "Release notes in Markdown."))
+	FString Notes;
+
+	UPROPERTY(BlueprintReadOnly, Category = "purple")
+	FString NotesHtml;
+};
+
 DECLARE_DELEGATE_OneParam(FOnPurpleChecked, const FPurpleState&);
+DECLARE_DELEGATE_OneParam(FOnPurpleUpdateChecked, const FPurpleUpdate&);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnPurpleStateChanged, const FPurpleState&, State);
 DECLARE_DELEGATE_TwoParams(FOnPurpleDone, bool /* bOk */, const FString& /* Message */);
