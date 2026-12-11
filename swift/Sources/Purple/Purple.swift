@@ -227,11 +227,20 @@ public final class Purple: @unchecked Sendable {
         guard !productId.isEmpty else { throw PurpleError.misconfigured("purple: productId is required.") }
         guard !publicKeys.isEmpty else { throw PurpleError.misconfigured("purple: add your public signing key (Settings, Developers) to publicKeys.") }
         guard !appVersion.isEmpty else { throw PurpleError.misconfigured("purple: appVersion is required.") }
+        guard publicKeys.allSatisfy({ Purple.b64($0)?.count == 32 }) else {
+            throw PurpleError.misconfigured("purple: a public key isn't a purple signing key. Copy it again from Settings, Developers, Signing keys.")
+        }
         self.productId = productId
         self.publicKeys = publicKeys
         self.appVersion = appVersion
         self.appReleasedAt = appReleasedAt
-        self.apiBase = apiBase
+        var base = apiBase.absoluteString
+        while base.hasSuffix("/") { base.removeLast() }
+        if base.hasSuffix("/v1") {
+            base.removeLast(3)
+            while base.hasSuffix("/") { base.removeLast() }
+        }
+        self.apiBase = URL(string: base) ?? apiBase
         self.deviceName = deviceName ?? Host.current().localizedName ?? "Mac"
         self.store = store ?? DefaultStore(productId: productId)
         if let session { self.session = session } else {

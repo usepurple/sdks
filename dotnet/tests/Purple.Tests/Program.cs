@@ -48,6 +48,16 @@ Check(!Ed25519.Verify(H("3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f
     Check(Mk("2026-12-20T00:00:00Z", product: "prod_x").Status().Reason == LicenseReason.WrongProduct, "wrong product");
     Check(Mk("2026-12-20T00:00:00Z", key: S(sig, "other_public_key")).Status().Reason == LicenseReason.BadSignature, "bad signature");
     try { new PurpleClient(new PurpleOptions { ProductId = "p", AppVersion = "1" }); Check(false, "keys required"); } catch (ArgumentException e) { Check(e.Message.Contains("public signing key"), "keys required"); }
+    foreach (var bad in new[] { new[] { "not-a-key" }, new[] { S(sig, "public_key") + "AAAA" }, new[] { S(sig, "public_key"), "not-a-key" } })
+    {
+        try { new PurpleClient(new PurpleOptions { ProductId = "p", AppVersion = "1", PublicKeys = bad, Store = new MemoryStore() }); Check(false, "malformed key refused"); }
+        catch (ArgumentException e) { Check(e.Message.Contains("isn't a purple signing key"), "malformed key refused"); }
+    }
+    foreach (var b in new[] { "https://example.com/v1", "https://example.com/v1/", "https://example.com/", "https://example.com" })
+    {
+        var opts = new PurpleOptions { ProductId = "p", AppVersion = "1", PublicKeys = new[] { S(sig, "public_key") }, ApiBase = b, Store = new MemoryStore() };
+        using (new PurpleClient(opts)) Check(opts.ApiBase == "https://example.com", "api base " + b);
+    }
 }
 
 // Offline activation

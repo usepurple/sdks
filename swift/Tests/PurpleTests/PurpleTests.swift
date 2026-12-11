@@ -57,6 +57,14 @@ final class PurpleTests: XCTestCase {
         XCTAssertEqual(try mk("2026-12-20T00:00:00Z", product: "prod_x").status().reason, .wrongProduct)
         XCTAssertEqual(try mk("2026-12-20T00:00:00Z", key: sig["other_public_key"]!).status().reason, .badSignature)
         XCTAssertThrowsError(try Purple(productId: "p", publicKeys: [], appVersion: "1"))
+        let key = sig["public_key"]!
+        for bad in [["not-a-key"], [key + "AAAA"], [key, "not-a-key"]] {
+            XCTAssertThrowsError(try Purple(productId: "p", publicKeys: bad, appVersion: "1", store: MemoryStore()))
+        }
+        for base in ["https://example.com/v1", "https://example.com/v1/", "https://example.com/", "https://example.com"] {
+            let p = try Purple(productId: "p", publicKeys: [key], appVersion: "1", apiBase: URL(string: base)!, store: MemoryStore())
+            XCTAssertEqual(p.apiBase.absoluteString, "https://example.com")
+        }
     }
 
     func testOfflineActivation() throws {

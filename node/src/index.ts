@@ -19,6 +19,7 @@ import { managedLicenseKey, proxyFetch, proxyFor } from "./business.js";
 export { managedLicenseKey, proxyFor } from "./business.js";
 
 export const VERSION = "1.0.0";
+const BAD_KEY = "purple: a public key isn't a purple signing key. Copy it again from Settings, Developers, Signing keys.";
 const DEFAULT_API = "https://api.usepurple.dev";
 const DAY = 86_400_000;
 
@@ -349,8 +350,13 @@ export class Purple {
     if (!o.productId) throw new Error("purple: productId is required.");
     if (!o.publicKeys?.length) throw new Error("purple: add your public signing key (Settings, Developers) to publicKeys.");
     if (!o.appVersion) throw new Error("purple: appVersion is required.");
+    for (const k of o.publicKeys) {
+      const t = typeof k === "string" ? k.trim().replace(/-/g, "+").replace(/_/g, "/").replace(/=+$/, "") : "";
+      const raw = Buffer.from(t, "base64");
+      if (raw.length !== 32 || raw.toString("base64").replace(/=+$/, "") !== t) throw new Error(BAD_KEY);
+    }
     this.options = { apiBase: DEFAULT_API, deviceName: hostname(), ...o };
-    this.options.apiBase = this.options.apiBase.replace(/\/+$/, "");
+    this.options.apiBase = this.options.apiBase.replace(/\/+$/, "").replace(/\/v1$/, "").replace(/\/+$/, "");
     this.store = o.store ?? defaultStore(o.productId);
     this.fetchFn = o.fetch ?? ((input, init) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;

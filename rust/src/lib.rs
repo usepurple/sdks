@@ -721,15 +721,23 @@ impl fmt::Debug for Purple {
 fn s(v: &Map<String, Value>, k: &str) -> Option<String> { v.get(k).and_then(Value::as_str).map(str::to_string) }
 
 impl Purple {
-    /// Errors only for a config purple can't use: no product ID, no public key or no app version.
+    /// Errors only for a config purple can't use: no product ID, no public key, a malformed public key or no app version.
     pub fn new(config: Config) -> Result<Purple, Error> {
         if config.product_id.trim().is_empty() { return Err(Error("purple: product_id is required.".into())); }
         if config.public_keys.iter().all(|k| k.trim().is_empty()) {
             return Err(Error("purple: add your public signing key (Settings, Developers) to public_keys.".into()));
         }
         if config.app_version.trim().is_empty() { return Err(Error("purple: app_version is required.".into())); }
+        for k in &config.public_keys {
+            let k = k.trim();
+            let raw = STANDARD.decode(k).ok().or_else(|| b64url(k));
+            if raw.map(|r| r.len()) != Some(32) {
+                return Err(Error("purple: a public key isn't a purple signing key. Copy it again from Settings, Developers, Signing keys.".into()));
+            }
+        }
         let mut cfg = config;
-        cfg.api_base = cfg.api_base.trim_end_matches('/').to_string();
+        let base = cfg.api_base.trim_end_matches('/');
+        cfg.api_base = base.strip_suffix("/v1").map_or(base, |b| b.trim_end_matches('/')).to_string();
         if cfg.store.is_none() {
             cfg.state_dir = default_store_path(&cfg.product_id).parent().map(Path::to_path_buf);
         }

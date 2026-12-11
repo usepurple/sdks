@@ -241,6 +241,16 @@ def _b64url(s: str) -> bytes:
     return base64.b64decode(s + "=" * (-len(s) % 4))
 
 
+def _is_signing_key(k: Any) -> bool:
+    if not isinstance(k, str):
+        return False
+    t = k.strip().replace("-", "+").replace("_", "/").rstrip("=")
+    try:
+        return len(base64.b64decode(t + "=" * (-len(t) % 4), validate=True)) == 32
+    except ValueError:
+        return False
+
+
 def _ed_verify(key: bytes, message: bytes, sig: bytes) -> bool:
     try:
         from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey  # type: ignore
@@ -491,11 +501,17 @@ class Purple:
             raise ValueError("purple: add your public signing key (Settings, Developers) to public_keys.")
         if not app_version:
             raise ValueError("purple: app_version is required.")
+        for k in public_keys:
+            if not _is_signing_key(k):
+                raise ValueError("purple: a public key isn't a purple signing key. Copy it again from Settings, Developers, Signing keys.")
         self.product_id = product_id
         self.public_keys = list(public_keys)
         self.app_version = app_version
         self.app_released_at = app_released_at
-        self.api_base = api_base.rstrip("/")
+        api_base = api_base.rstrip("/")
+        if api_base.endswith("/v1"):
+            api_base = api_base[:-3].rstrip("/")
+        self.api_base = api_base
         self.device_name = device_name or socket.gethostname() or "Computer"
         self.store: Store = store if store is not None else (FileStore(store_path) if store_path else _default_store(product_id))
         self.timeout = timeout

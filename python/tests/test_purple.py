@@ -47,6 +47,11 @@ class Vectors(unittest.TestCase):
     def test_config(self):
         with self.assertRaisesRegex(ValueError, "public signing key"):
             Purple("prod_test", [], "1.0.0")
+        for bad in (["not-a-key"], [KEY + "AAAA"], [KEY, "not-a-key"], ["%%%"]):
+            with self.assertRaisesRegex(ValueError, "isn't a purple signing key"):
+                Purple("prod_test", bad, "1.0.0", store=MemoryStore())
+        for base in ("https://example.com/v1", "https://example.com/v1/", "https://example.com/", "https://example.com"):
+            self.assertEqual(Purple("prod_test", [KEY], "1.0.0", api_base=base, store=MemoryStore()).api_base, "https://example.com")
 
     def saved(self):
         st = MemoryStore()

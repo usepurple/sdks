@@ -113,6 +113,13 @@ test("offline activation: request file and license file", () => {
 test("options are checked", () => {
   assert.throws(() => new Purple({ productId: "p", publicKeys: [], appVersion: "1" }), /public signing key/);
   assert.throws(() => new Purple({ productId: "", publicKeys: ["x"], appVersion: "1" }), /productId/);
+  const key = V.signature.public_key;
+  for (const bad of [["not-a-key"], [key + "AAAA"], [key, "not-a-key"], [""]]) {
+    assert.throws(() => new Purple({ productId: "p", publicKeys: bad, appVersion: "1", store: new MemoryStore() }), /isn't a purple signing key/);
+  }
+  for (const base of ["https://example.com/v1", "https://example.com/v1/", "https://example.com/", "https://example.com"]) {
+    assert.equal(new Purple({ productId: "p", publicKeys: [key], appVersion: "1", apiBase: base, store: new MemoryStore() }).options.apiBase, "https://example.com");
+  }
 });
 test("CommonJS build", () => {
   const require = createRequire(import.meta.url);

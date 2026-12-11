@@ -44,6 +44,16 @@ fn signatures_and_device() {
 fn config_needs_a_key() {
     let e = Purple::new(Config::new("prod_test", Vec::<String>::new(), "1.0.0")).unwrap_err();
     assert!(e.0.contains("public signing key"), "{e}");
+    let v = vectors();
+    let key = v["signature"]["public_key"].as_str().unwrap().to_string();
+    for bad in [vec!["not-a-key".to_string()], vec![format!("{key}AAAA")], vec![key.clone(), "not-a-key".to_string()]] {
+        let e = Purple::new(Config::new("prod_test", bad, "1.0.0").store(MemoryStore::new())).unwrap_err();
+        assert!(e.0.contains("isn't a purple signing key"), "{e}");
+    }
+    for base in ["https://example.com/v1", "https://example.com/v1/", "https://example.com/", "https://example.com"] {
+        let p = Purple::new(Config::new("prod_test", [key.clone()], "1.0.0").api_base(base).store(MemoryStore::new())).unwrap();
+        assert_eq!(p.config().api_base, "https://example.com");
+    }
 }
 
 #[test]

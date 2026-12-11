@@ -206,7 +206,10 @@ namespace UsePurple
             if (string.IsNullOrWhiteSpace(o.ProductId)) throw new ArgumentException("purple: ProductId is required.");
             if (o.PublicKeys == null || o.PublicKeys.Count == 0) throw new ArgumentException("purple: add your public signing key (Settings, Developers) to PublicKeys.");
             if (string.IsNullOrWhiteSpace(o.AppVersion)) throw new ArgumentException("purple: AppVersion is required.");
+            foreach (var k in o.PublicKeys)
+                if (k == null || FromBase64(k)?.Length != 32) throw new ArgumentException("purple: a public key isn't a purple signing key. Copy it again from Settings, Developers, Signing keys.");
             o.ApiBase = o.ApiBase.TrimEnd('/');
+            if (o.ApiBase.EndsWith("/v1", StringComparison.Ordinal)) o.ApiBase = o.ApiBase.Substring(0, o.ApiBase.Length - 3).TrimEnd('/');
             store = o.Store ?? new FileStore(DefaultPath(o.ProductId));
             http = o.Handler != null ? new HttpClient(o.Handler, false) : new HttpClient(HandlerFor(o.Proxy), true);
             http.Timeout = o.Timeout;
