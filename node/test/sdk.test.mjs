@@ -60,6 +60,40 @@ test("offline checks refuse a reply without a usable valid_until", () => {
   assert.equal(run({ valid_until: undefined, launch_limit: 5 }).reason, "not_activated");
   assert.equal(run({ valid_until: "soon" }).validUntil, null);
 });
+test("only lasting refusals replace the saved reply, and the update check keeps the key out of the address", async () => {
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const pub = Buffer.from(publicKey.export({ format: "jwk" }).x, "base64url").toString("base64");
+  const signed = (changes) => {
+    const payload = Buffer.from(JSON.stringify({ ...V.license, ...changes })).toString("base64url");
+    return { payload, signature: sign(null, Buffer.from(payload, "utf8"), privateKey).toString("base64url") };
+  };
+  const good = signed({});
+  const calls = [];
+  let reply = null;
+  const fetchFn = async (url, init) => { calls.push({ url, init }); return new Response(JSON.stringify(reply), { status: 400, headers: { "Content-Type": "application/json" } }); };
+  const setup = () => {
+    const store = new MemoryStore();
+    store.write(JSON.stringify({ v: 1, license_key: "K-SECRET", instance_id: "inst-1", payload: good.payload, signature: good.signature, latest_seen: null, beta: false, beta_allowed: null }));
+    const p = new Purple({ productId: "prod_test", publicKeys: [pub], appVersion: "1.0.0", store, machineId: "abc-123", fetch: fetchFn, now: () => new Date("2026-12-05T00:00:00Z") });
+    return { p, store };
+  };
+  for (const [code, kept] of [["unavailable", false], ["tampered", true], ["expired", true], ["disabled", true], ["wrong_version", true], ["no_launches", true]]) {
+    const { p, store } = setup();
+    reply = { valid: false, error: "No.", error_code: code, purple: signed({ valid: false, error_code: code, instance_id: null, valid_until: "2026-12-05T00:00:00.000Z" }) };
+    const r = await p.check();
+    assert.equal(r.valid, false, code);
+    assert.equal(JSON.parse(store.read()).payload === good.payload, !kept, `${code} ${kept ? "replaces" : "keeps"} the saved reply`);
+    assert.equal(p.status().valid, !kept, code);
+  }
+  const { p } = setup();
+  reply = { update_available: false, latest: null, channel: "stable", beta_allowed: false };
+  calls.length = 0;
+  await p.checkForUpdates();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].init.method, "POST");
+  assert.ok(!String(calls[0].url).includes("K-SECRET") && !String(calls[0].url).includes("?"), String(calls[0].url));
+  assert.equal(JSON.parse(calls[0].init.body).license_key, "K-SECRET");
+});
 test("offline activation: request file and license file", () => {
   const store = new MemoryStore();
   const mk = (machine = "abc-123") => new Purple({ productId: "prod_test", publicKeys: [V.signature.public_key], appVersion: "1.0.0", store, machineId: machine, deviceName: "Lab PC", now: () => new Date("2026-12-05T00:00:00Z") });

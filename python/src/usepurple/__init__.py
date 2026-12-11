@@ -26,7 +26,6 @@ import subprocess
 import sys
 import threading
 import urllib.error
-import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 from enum import Enum
@@ -252,6 +251,9 @@ def _ed_verify(key: bytes, message: bytes, sig: bytes) -> bool:
             return False
     except ImportError:
         return _ed25519.verify(key, message, sig)
+
+
+_KEPT_REFUSALS = ("disabled", "expired", "wrong_version", "no_launches", "tampered")
 
 
 def verify_signature(payload: str, signature: str, public_keys: Iterable[str]) -> bool:
@@ -737,11 +739,11 @@ class Purple:
             if code == "no_seats":
                 return LicenseState(valid=False, reason=Reason.NO_SEATS, message=message, offline=False, license=decode_payload(payload),
                                     license_key=s.get("license_key"), error_code=code)
-            # A refusal (expired, suspended, wrong version, ...) replaces the saved reply, so the app can't keep running
-            # on an older yes offline.
-            s["payload"], s["signature"] = payload, sig
-            self._save(s)
-            st = self._judge(s, payload, sig, False, message)
+            nxt = dict(s, payload=payload, signature=sig)
+            lic = decode_payload(payload) if verify_signature(payload, sig, self.public_keys) else None
+            if lic is not None and (lic.valid or (code or lic.raw.get("error_code")) in _KEPT_REFUSALS):
+                self._save(nxt)
+            st = self._judge(nxt, payload, sig, False, message)
             st.error_code = code
             return st
 
@@ -872,7 +874,7 @@ class Purple:
         def none(err: str) -> UpdateCheck:
             return UpdateCheck(available=False, update=None, channel="stable", beta_allowed=bool(s.get("beta_allowed")), error=err)
 
-        r = self._request("GET", f"{self.api_base}/v1/updates?{urllib.parse.urlencode(q)}")
+        r = self._request("POST", f"{self.api_base}/v1/updates", q)
         if r is None:
             return none("Couldn't reach the update server.")
         status, j = r

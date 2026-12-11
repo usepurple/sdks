@@ -353,6 +353,8 @@ namespace UsePurple
             catch { return null; }
         }
 
+        static readonly string[] KeptRefusals = { "disabled", "expired", "wrong_version", "no_launches", "tampered" };
+
         /// <summary>True if <paramref name="signature"/> (base64url) is a valid Ed25519 signature of <paramref name="payload"/> by one of <paramref name="publicKeys"/>.</summary>
         public static bool VerifySignature(string payload, string signature, IEnumerable<string> publicKeys)
         {
@@ -733,9 +735,9 @@ namespace UsePurple
                     return gone;
                 }
                 if (payload == null || sig == null) return Status();
-                // A refusal (expired, suspended, wrong version, ...) replaces the saved reply, so the app can't keep running on an older yes offline.
                 s.Payload = payload; s.Signature = sig;
-                Save(s);
+                var signed = VerifySignature(payload, sig, o.PublicKeys) ? Decode(payload) : null;
+                if (signed != null && (signed.Valid || Array.IndexOf(KeptRefusals, code ?? signed.ErrorCode ?? "") >= 0)) Save(s);
                 var state = Judge(s, payload, sig, false, msg);
                 state.ErrorCode = code;
                 return state;
@@ -829,7 +831,8 @@ namespace UsePurple
             int status;
             try
             {
-                using (var res = await http.GetAsync(o.ApiBase + "/v1/updates?" + string.Join("&", q), ct).ConfigureAwait(false))
+                using (var content = new StringContent(string.Join("&", q), Encoding.UTF8, "application/x-www-form-urlencoded"))
+                using (var res = await http.PostAsync(o.ApiBase + "/v1/updates", content, ct).ConfigureAwait(false))
                 {
                     status = (int)res.StatusCode;
                     var text = await res.Content.ReadAsStringAsync().ConfigureAwait(false);

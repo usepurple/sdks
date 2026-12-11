@@ -75,6 +75,48 @@ class Vectors(unittest.TestCase):
         p.forget()
         self.assertEqual(p.status().reason, "no_license")
 
+    def test_refusals_and_update_check(self):
+        try:
+            from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+            from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+        except ImportError:
+            self.skipTest("needs cryptography")
+        import base64
+        priv = Ed25519PrivateKey.generate()
+        pub = base64.b64encode(priv.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)).decode()
+
+        def signed(**changes):
+            payload = base64.urlsafe_b64encode(json.dumps({**V["license"], **changes}).encode()).decode().rstrip("=")
+            sig = base64.urlsafe_b64encode(priv.sign(payload.encode())).decode().rstrip("=")
+            return {"payload": payload, "signature": sig}
+
+        good = signed()
+        for code, kept in (("unavailable", False), ("tampered", True), ("expired", True), ("disabled", True), ("wrong_version", True), ("no_launches", True)):
+            st = MemoryStore()
+            st.write(json.dumps({"v": 1, "license_key": "K", "instance_id": "inst-1", "payload": good["payload"], "signature": good["signature"], "latest_seen": None, "beta": False, "beta_allowed": None}))
+            p = self.mk(st, keys=(pub,))
+            reply = {"valid": False, "error": "No.", "error_code": code,
+                     "purple": signed(valid=False, error_code=code, instance_id=None, valid_until="2026-12-05T00:00:00.000Z")}
+            p._request = lambda method, url, body=None, reply=reply: (400, reply)
+            self.assertFalse(p.check().valid, code)
+            self.assertEqual(json.loads(st.read())["payload"] == good["payload"], not kept, code)
+            self.assertEqual(p.status().valid, not kept, code)
+
+        calls = []
+
+        def request(method, url, body=None):
+            calls.append((method, url, body))
+            return 200, {"update_available": False, "latest": None, "channel": "stable", "beta_allowed": False}
+
+        p = self.mk(self.saved())
+        p._request = request
+        p.check_for_updates()
+        self.assertEqual(len(calls), 1)
+        method, url, body = calls[0]
+        self.assertEqual(method, "POST")
+        self.assertNotIn("?", url)
+        self.assertEqual(body["license_key"], "K")
+
     def test_offline_activation(self):
         p = Purple("prod_test", [KEY], "1.0.0", api_base="http://127.0.0.1:9", machine_id="abc-123", store=MemoryStore(), now=Clock(day("2026-12-05")), device_name='Lab "PC"')
         req = json.loads(p.offline_request())

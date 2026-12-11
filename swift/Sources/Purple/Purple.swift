@@ -315,6 +315,8 @@ public final class Purple: @unchecked Sendable {
         return Data(base64Encoded: t)
     }
 
+    static let keptRefusals: Set<String> = ["disabled", "expired", "wrong_version", "no_launches", "tampered"]
+
     /// True if `signature` (base64url) is a valid Ed25519 signature of `payload` by one of `publicKeys` (base64).
     public static func verifySignature(payload: String, signature: String, publicKeys: [String]) -> Bool {
         guard let sig = b64(signature), sig.count == 64 else { return false }
@@ -637,10 +639,10 @@ public final class Purple: @unchecked Sendable {
                 gone.errorCode = code
                 return gone
             }
-            // A refusal (expired, suspended, wrong version, ...) replaces the saved reply, so the app can't keep running on an older yes offline.
             let payload = block!["payload"] as! String, sig = block!["signature"] as! String
             s.payload = payload; s.signature = sig
-            save(s)
+            if Purple.verifySignature(payload: payload, signature: sig, publicKeys: publicKeys), let signed = Purple.decode(payload),
+               signed.isValid || Purple.keptRefusals.contains(code ?? signed.errorCode ?? "") { save(s) }
             var state = judge(&s, payload: payload, signature: sig, offline: false, message: msg)
             state.errorCode = code
             return state
@@ -738,17 +740,17 @@ public final class Purple: @unchecked Sendable {
         let thisArch = "x64"
         #endif
         let v = ProcessInfo.processInfo.operatingSystemVersion
-        var c = URLComponents(url: apiBase.appendingPathComponent("v1/updates"), resolvingAgainstBaseURL: false)!
-        var q = [URLQueryItem(name: "product_id", value: productId), URLQueryItem(name: "version", value: appVersion),
-                 URLQueryItem(name: "platform", value: platform), URLQueryItem(name: "arch", value: arch ?? thisArch),
-                 URLQueryItem(name: "channel", value: (beta ?? s.beta) ? "beta" : "stable"),
-                 URLQueryItem(name: "os_version", value: "\(v.majorVersion).\(v.minorVersion).\(v.patchVersion)")]
-        if let k = s.licenseKey { q.append(URLQueryItem(name: "license_key", value: k)) }
-        if let i = s.instanceId { q.append(URLQueryItem(name: "instance_id", value: i)) }
-        c.queryItems = q
+        var q: [String: String] = ["product_id": productId, "version": appVersion, "platform": platform, "arch": arch ?? thisArch,
+                                   "channel": (beta ?? s.beta) ? "beta" : "stable",
+                                   "os_version": "\(v.majorVersion).\(v.minorVersion).\(v.patchVersion)"]
+        if let k = s.licenseKey { q["license_key"] = k }
+        if let i = s.instanceId { q["instance_id"] = i }
         func none(_ e: String) -> UpdateCheck { UpdateCheck(available: false, update: nil, channel: "stable", betaAllowed: s.betaAllowed ?? false, blockedVersion: nil, blockedMessage: nil, error: e) }
-        var req = URLRequest(url: c.url!)
+        var req = URLRequest(url: apiBase.appendingPathComponent("v1/updates"))
+        req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Accept")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: q)
         guard let reply = try? await session.data(for: req), let http = reply.1 as? HTTPURLResponse else { return none("Couldn't reach the update server.") }
         let data = reply.0
         guard let j = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return none("The update server answered with HTTP \(http.statusCode).") }

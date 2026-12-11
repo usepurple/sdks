@@ -570,6 +570,46 @@ static int purple__payload_floating(const char *payload) {
 }
 
 /* Decide from a signed payload, the same way as every purple SDK. */
+static void copy_license_json(char *out, size_t cap, const char *raw) {
+    const char *at = strstr(raw, "\"protected\":{");
+    const char *end = at ? strchr(at, '}') : NULL;
+    size_t head, tail;
+    out[0] = 0;
+    if (!at || !end) { head = strlen(raw); if (head + 1 <= cap) memcpy(out, raw, head + 1); return; }
+    if (at > raw && at[-1] == ',') at--;
+    else if (end[1] == ',') end++;
+    head = (size_t)(at - raw);
+    tail = strlen(end + 1);
+    if (head + tail + 1 > cap) return;
+    memcpy(out, raw, head);
+    memcpy(out + head, end + 1, tail + 1);
+}
+
+static int keep_reply(purple_t *p, const char *payload, const char *sig, const char *code) {
+    static const char *const kept[] = { "disabled", "expired", "wrong_version", "no_launches", "tampered" };
+    uint8_t *raw;
+    long n;
+    pj *lic;
+    size_t i;
+    int keep = 0;
+    if (!purple_verify_signature(payload, sig, (const char *const *)p->keys, p->key_count)) return 0;
+    raw = (uint8_t *)malloc(strlen(payload) + 4);
+    if (!raw) return 0;
+    n = pp_b64_decode(payload, raw, strlen(payload) + 4);
+    if (n >= 0) {
+        raw[n] = 0;
+        lic = pj_parse((const char *)raw);
+        if (lic) {
+            const char *c = code ? code : pj_str(lic, "error_code");
+            if (pj_is_true(lic, "valid")) keep = 1;
+            else if (c) for (i = 0; i < sizeof kept / sizeof kept[0]; i++) if (!strcmp(c, kept[i])) keep = 1;
+            pj_free(lic);
+        }
+    }
+    free(raw);
+    return keep;
+}
+
 static purple_state judge(purple_t *p, saved_t *s, const char *payload, const char *signature, int offline, const char *server_msg) {
     purple_state r = blank(s, offline);
     uint8_t *raw;
@@ -585,7 +625,7 @@ static purple_state judge(purple_t *p, saved_t *s, const char *payload, const ch
     if (n < 0) { free(raw); return fail(r, PURPLE_BAD_SIGNATURE, NULL); }
     raw[n] = 0;
     lic = pj_parse((const char *)raw);
-    copy(r.license_json, sizeof r.license_json, (const char *)raw);
+    copy_license_json(r.license_json, sizeof r.license_json, (const char *)raw);
     free(raw);
     if (!lic) return fail(r, PURPLE_BAD_SIGNATURE, NULL);
     copy(r.license_id, sizeof r.license_id, pj_str(lic, "license_id"));
@@ -984,10 +1024,9 @@ purple_state purple_check(purple_t *p) {
         return r;
     }
     if (!payload || !sig) { pj_free(j); saved_free(&s); return purple_status(p); }
-    /* A refusal (expired, suspended, wrong version, ...) replaces the saved reply, so the app can't keep running on an older yes offline. */
     free(s.payload); free(s.signature);
     s.payload = strdup(payload); s.signature = strdup(sig);
-    save(p, &s);
+    if (keep_reply(p, payload, sig, pj_str(j, "error_code"))) save(p, &s);
     r = judge(p, &s, s.payload, s.signature, 0, msg);
     copy(r.error_code, sizeof r.error_code, pj_str(j, "error_code"));
     pj_free(j); saved_free(&s);
@@ -1121,13 +1160,6 @@ void purple_set_beta(purple_t *p, int on) { saved_t s = load(p); s.beta = on ? 1
 int purple_beta(purple_t *p) { saved_t s = load(p); int b = s.beta; saved_free(&s); return b; }
 int purple_beta_allowed(purple_t *p) { saved_t s = load(p); int b = s.beta_allowed; saved_free(&s); return b; }
 
-static void urlenc(pp_buf *b, const char *name, const char *v) {
-    char *e = curl_easy_escape(NULL, v, 0);
-    if (b->len) pp_buf_add(b, "&", 1);
-    pp_buf_adds(b, name); pp_buf_add(b, "=", 1); pp_buf_adds(b, e ? e : "");
-    curl_free(e);
-}
-
 static const char *this_platform(void) {
 #if defined(__APPLE__)
     return "mac";
@@ -1161,16 +1193,17 @@ purple_update purple_check_for_updates(purple_t *p, int beta, const char *platfo
     u.beta_allowed = s.beta_allowed > 0;
     copy(u.channel, sizeof u.channel, "stable");
     if (!global_init_done) { curl_global_init(CURL_GLOBAL_DEFAULT); global_init_done = 1; }
-    urlenc(&q, "product_id", p->product_id);
-    urlenc(&q, "version", p->app_version);
-    urlenc(&q, "platform", platform ? platform : this_platform());
-    urlenc(&q, "arch", arch ? arch : this_arch());
-    urlenc(&q, "channel", (beta < 0 ? s.beta : beta) ? "beta" : "stable");
-    if (s.license_key) urlenc(&q, "license_key", s.license_key);
-    if (s.instance_id) urlenc(&q, "instance_id", s.instance_id);
-    url = (char *)malloc(strlen(p->api_base) + q.len + 20);
-    sprintf(url, "%s/v1/updates?%s", p->api_base, q.s);
-    status = http(p, "GET", url, NULL, &out);
+    pp_buf_adds(&q, "{\"product_id\":"); pp_buf_json_string(&q, p->product_id);
+    pp_buf_adds(&q, ",\"version\":"); pp_buf_json_string(&q, p->app_version);
+    pp_buf_adds(&q, ",\"platform\":"); pp_buf_json_string(&q, platform ? platform : this_platform());
+    pp_buf_adds(&q, ",\"arch\":"); pp_buf_json_string(&q, arch ? arch : this_arch());
+    pp_buf_adds(&q, ",\"channel\":"); pp_buf_json_string(&q, (beta < 0 ? s.beta : beta) ? "beta" : "stable");
+    if (s.license_key) { pp_buf_adds(&q, ",\"license_key\":"); pp_buf_json_string(&q, s.license_key); }
+    if (s.instance_id) { pp_buf_adds(&q, ",\"instance_id\":"); pp_buf_json_string(&q, s.instance_id); }
+    pp_buf_adds(&q, "}");
+    url = (char *)malloc(strlen(p->api_base) + 20);
+    sprintf(url, "%s/v1/updates", p->api_base);
+    status = http(p, "POST", url, q.s, &out);
     free(url); pp_buf_free(&q);
     if (!status) { copy(u.error, sizeof u.error, "Couldn't reach the update server."); pp_buf_free(&out); saved_free(&s); return u; }
     j = pj_parse(out.s);

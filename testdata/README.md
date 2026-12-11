@@ -3,6 +3,9 @@
 `vectors.json` holds the shared test vectors every purple SDK passes: a device fingerprint, an Ed25519-signed reply
 (with a tampered copy and a wrong key), and the license inside it. Each SDK's offline tests read it.
 
+`large.json` holds a signed reply with a large sealed `protected` block, signed by its own test key. The C tests use it to
+check that `license_json` stays whole JSON when the reply is bigger than its buffer.
+
 ## Live tests
 
 Each SDK also has live tests that activate, check and deactivate real keys. They run when `PURPLE_FIXTURE` names a JSON

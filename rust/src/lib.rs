@@ -170,6 +170,8 @@ pub struct License {
     pub raw: Value,
 }
 
+const KEPT_REFUSALS: [&str; 5] = ["disabled", "expired", "wrong_version", "no_launches", "tampered"];
+
 fn null_as_default<'de, D, T>(d: D) -> Result<T, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -984,11 +986,13 @@ impl Purple {
             out.error_code = code;
             return out;
         }
-        // A refusal (expired, suspended, wrong version, ...) replaces the saved reply, so the app can't keep running on
-        // an older yes offline.
         st.payload = Some(payload.clone());
         st.signature = Some(sig.clone());
-        self.save(&st);
+        let keep = verify_signature(&payload, &sig, &self.inner.cfg.public_keys)
+            .then(|| decode_payload(&payload))
+            .flatten()
+            .is_some_and(|l| l.valid || KEPT_REFUSALS.contains(&code.as_deref().or(l.error_code.as_deref()).unwrap_or("")));
+        if keep { self.save(&st); }
         let mut out = self.judge(&mut st, &payload, &sig, false, message);
         out.error_code = code;
         out
@@ -1120,13 +1124,11 @@ impl Purple {
         let plat = platform.map(str::to_string).unwrap_or_else(|| match std::env::consts::OS { "macos" => "mac".into(), "windows" => "windows".into(), o => o.into() });
         let ar = arch.map(str::to_string).unwrap_or_else(|| match std::env::consts::ARCH { "x86_64" => "x64".into(), "aarch64" => "arm64".into(), "x86" => "x86".into(), a => a.into() });
         let channel = if beta.unwrap_or(st.beta) { "beta" } else { "stable" };
-        let mut req = self.inner.agent.get(&format!("{}/v1/updates", c.api_base))
-            .set("Accept", "application/json")
-            .query("product_id", &c.product_id).query("version", &c.app_version)
-            .query("platform", &plat).query("arch", &ar).query("channel", channel);
-        if let Some(k) = &st.license_key { req = req.query("license_key", k); }
-        if let Some(i) = &st.instance_id { req = req.query("instance_id", i); }
-        let resp = match req.call() {
+        let mut body = json!({ "product_id": c.product_id, "version": c.app_version, "platform": plat, "arch": ar, "channel": channel });
+        if let Some(k) = &st.license_key { body["license_key"] = json!(k); }
+        if let Some(i) = &st.instance_id { body["instance_id"] = json!(i); }
+        let req = self.inner.agent.post(&format!("{}/v1/updates", c.api_base)).set("Accept", "application/json");
+        let resp = match req.send_json(body) {
             Ok(r) => r,
             Err(ureq::Error::Status(_, r)) => r,
             Err(_) => return none("Couldn't reach the update server.".into()),

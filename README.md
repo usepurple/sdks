@@ -55,8 +55,9 @@ see [SECURITY.md](SECURITY.md).
 - **Know the device**: `deviceId` = lowercase hex SHA-256 of `purple-device-v1:{product_id}:{machine id}`, where the
   machine id is the Mac's `IOPlatformUUID`, Windows' `MachineGuid`, or Linux's `/etc/machine-id`, lowercased and
   trimmed. Every SDK gives the same value on the same machine.
-- **Check for updates**: `GET /v1/updates` with the app's version, platform, architecture, channel and (when there is
-  one) the license key. Downloads are checked against the SHA-256 purple sends.
+- **Check for updates**: `POST /v1/updates` with the app's version, platform, architecture, channel and (when there is
+  one) the license key, all in a JSON body so the key never appears in an address that might be logged. Downloads are
+  checked against the SHA-256 purple sends.
 - **Beta toggle**: the app's own Beta switch picks the channel. Replies say `beta_allowed`, so the app can hide the
   switch when the product doesn't offer betas (or only offers them to licensed copies). The choice is saved.
 

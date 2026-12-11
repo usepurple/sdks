@@ -234,6 +234,8 @@ const empty = (): Saved => ({ v: 1, license_key: null, instance_id: null, payloa
 
 const b64urlToBuf = (s: string) => Buffer.from(s.replace(/-/g, "+").replace(/_/g, "/"), "base64");
 
+const KEPT_REFUSALS: string[] = ["disabled", "expired", "wrong_version", "no_launches", "tampered"];
+
 /** True if `signature` (base64url) is a valid Ed25519 signature of `payload` by one of `publicKeys` (base64, raw 32 bytes). */
 export function verifySignature(payload: string, signature: string, publicKeys: string[]): boolean {
   const sig = b64urlToBuf(signature);
@@ -580,11 +582,10 @@ export class Purple {
     }
     if (!block?.payload || !block.signature) return this.status();
     if (code === "no_seats") return { valid: false, reason: "no_seats", message, offline: false, license: decodePayload(block.payload), validUntil: null, licenseKey: s.license_key, registrationUrl: null, errorCode: code };
-    // A refusal (expired, suspended, wrong version, ...) replaces the saved reply, so the app can't keep running on an older yes offline.
-    s.payload = block.payload;
-    s.signature = block.signature;
-    this.save(s);
-    return { ...this.judge(s, block.payload, block.signature, false, message), errorCode: code };
+    const next: Saved = { ...s, payload: block.payload, signature: block.signature };
+    const lic = verifySignature(block.payload, block.signature, this.options.publicKeys) ? decodePayload(block.payload) : null;
+    if (lic && (lic.valid === true || KEPT_REFUSALS.includes(code ?? lic.error_code ?? ""))) this.save(next);
+    return { ...this.judge(next, block.payload, block.signature, false, message), errorCode: code };
   }
 
   /** Floating keys: keep checking in while the seat is held, and tell the app when the answer changes. */
@@ -665,7 +666,7 @@ export class Purple {
     const none = (error: string | null): UpdateCheck => ({ available: false, update: null, channel: "stable", betaAllowed: s.beta_allowed ?? false, blocked: null, error });
     let res: Response;
     try {
-      res = await this.fetchFn(`${this.options.apiBase}/v1/updates?${q}`, { headers: { Accept: "application/json", "User-Agent": `purple-node/${VERSION}` }, signal: AbortSignal.timeout((this.options.timeoutSeconds ?? 10) * 1000) });
+      res = await this.fetchFn(`${this.options.apiBase}/v1/updates`, { method: "POST", headers: { Accept: "application/json", "Content-Type": "application/json", "User-Agent": `purple-node/${VERSION}` }, body: JSON.stringify(Object.fromEntries(q)), signal: AbortSignal.timeout((this.options.timeoutSeconds ?? 10) * 1000) });
     } catch { return none("Couldn't reach the update server."); }
     let j: Record<string, unknown>;
     try { j = (await res.json()) as Record<string, unknown>; } catch { return none(`The update server answered with HTTP ${res.status}.`); }

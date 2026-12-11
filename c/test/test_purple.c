@@ -290,6 +290,41 @@ static void business_live(const char *fixture, const char *proxy) {
 }
 
 /* Protected content: the shared vector opens; another instance or a changed byte doesn't. */
+static void large_vector(const char *dir) {
+    const char *store = "/tmp/purple-c-test-large.json";
+    char path[1024], err[200], *text;
+    const char *keys[1];
+    pp_buf b = {0};
+    purple_config cfg;
+    purple_t *p;
+    purple_state s;
+    pj *v, *lic;
+    snprintf(path, sizeof path, "%s/large.json", dir);
+    text = slurp(path);
+    v = pj_parse(text);
+    CHECK(v != NULL, "large.json parses");
+    if (!v) { free(text); return; }
+    keys[0] = pj_str(v, "public_key");
+    memset(&cfg, 0, sizeof cfg);
+    cfg.product_id = "prod_test"; cfg.public_keys = keys; cfg.public_key_count = 1; cfg.app_version = "1.0.0";
+    cfg.store_path = store; cfg.machine_id = "abc-123"; cfg.api_base = "http://127.0.0.1:9";
+    pp_buf_adds(&b, "{\"v\":1,\"license_key\":\"K\",\"instance_id\":\"inst-1\",\"payload\":"); pp_buf_json_string(&b, pj_str(v, "payload"));
+    pp_buf_adds(&b, ",\"signature\":"); pp_buf_json_string(&b, pj_str(v, "signature")); pp_buf_adds(&b, ",\"latest_seen\":null,\"beta\":false,\"beta_allowed\":null}");
+    put(store, b.s); pp_buf_free(&b);
+    p = purple_new(&cfg, err, sizeof err);
+    purple_test_set_now(p, pp_parse_time("2026-12-05T00:00:00Z"));
+    s = purple_status(p);
+    CHECK(s.valid, "large reply is valid (%s)", purple_reason_name(s.reason));
+    lic = pj_parse(s.license_json);
+    CHECK(lic != NULL, "license_json is whole JSON (%zu bytes)", strlen(s.license_json));
+    CHECK(lic && !strcmp(pj_str(lic, "license_id"), "lic_test") && pj_get(lic, "protected") == NULL, "license_json keeps the fields and leaves out the sealed block");
+    pj_free(lic);
+    purple_free(p);
+    remove(store);
+    pj_free(v);
+    free(text);
+}
+
 static void protected_vector(const char *dir) {
     char path[1024], out[512], *text, *bad;
     pj *v;
@@ -341,6 +376,7 @@ int main(int argc, char **argv) {
     sha_vectors();
     shared_vectors(dir);
     protected_vector(dir);
+    large_vector(dir);
     managed();
     if (fixture) live(fixture);
     if (getenv("PURPLE_PROTECTED")) protected_live(getenv("PURPLE_PROTECTED"));
