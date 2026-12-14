@@ -118,16 +118,32 @@ jobs:
       - uses: gradle/actions/setup-gradle@v5
         with: { gradle-version: "8.14.3" }
       - working-directory: java
-        run: gradle --no-daemon check publishAllPublicationsToReleaseRepository
+        run: |
+          set -o pipefail
+          for attempt in 1 2 3; do
+            if gradle --no-daemon check publishAllPublicationsToReleaseRepository 2>&1 | tee "$RUNNER_TEMP/gradle.log"; then exit 0; fi
+            grep -q "status code 429" "$RUNNER_TEMP/gradle.log" || exit 1
+            echo "Maven Central asked us to slow down. Trying again."
+            sleep $((attempt * 60))
+          done
+          exit 1
       - working-directory: android
-        run: gradle --no-daemon assembleRelease
+        run: |
+          set -o pipefail
+          for attempt in 1 2 3; do
+            if gradle --no-daemon assembleRelease 2>&1 | tee "$RUNNER_TEMP/gradle.log"; then exit 0; fi
+            grep -q "status code 429" "$RUNNER_TEMP/gradle.log" || exit 1
+            echo "Maven Central asked us to slow down. Trying again."
+            sleep $((attempt * 60))
+          done
+          exit 1
 
   go:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6
-        with: { go-version: stable }
+        with: { go-version: stable, cache-dependency-path: go/go.mod }
       - working-directory: go
         run: |
           test -z "$(gofmt -l .)"
