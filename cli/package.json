@@ -1,0 +1,19 @@
+{
+  "name": "@usepurple/cli",
+  "version": "1.0.0",
+  "description": "Upload your app's builds to purple from CI and publish the release: Mac, Windows and Linux files, beta channels and gradual rollouts.",
+  "license": "MIT",
+  "author": "Fuse Labs <support@fuselabssoftware.com>",
+  "type": "module",
+  "bin": { "purple": "bin/purple.mjs" },
+  "main": "./purple.mjs",
+  "exports": { ".": "./purple.mjs" },
+  "files": ["bin", "purple.mjs", "README.md"],
+  "engines": { "node": ">=18.17" },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "repository": { "type": "git", "url": "git+https://github.com/usepurple/sdks.git", "directory": "cli" },
+  "homepage": "https://usepurple.dev/docs/guides/ci-uploads/",
+  "keywords": ["purple", "licensing", "updates", "release", "ci", "sparkle"]
+}

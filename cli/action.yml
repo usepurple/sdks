@@ -1,0 +1,77 @@
+name: Upload a release to purple
+description: Uploads your app's builds to purple and publishes the release, with beta channels and gradual rollouts.
+author: Fuse Labs
+branding:
+  icon: upload-cloud
+  color: purple
+inputs:
+  api-key:
+    description: A purple API key from Settings, Developers, API keys. Keep it in a repository secret.
+    required: true
+  product:
+    description: The product's ID, from its page in the dashboard.
+    required: true
+  version:
+    description: The version, like 2.4.1 or 2.5.0-beta.1.
+    required: true
+  channel:
+    description: stable or beta.
+    required: false
+    default: stable
+  build:
+    description: Your build number, if you use one.
+    required: false
+  notes:
+    description: Release notes in Markdown.
+    required: false
+  notes-file:
+    description: A file with the release notes.
+    required: false
+  files:
+    description: Builds to upload to purple's storage (Lilac and up), one spec a line, like dist/MyApp-*.dmg or "dist/MyApp.exe, arch=x64".
+    required: false
+  links:
+    description: Builds you host yourself, one https address a line, with optional settings after commas.
+    required: false
+  replace:
+    description: Replace files already on the release for the same platform and architecture.
+    required: false
+    default: "false"
+  publish:
+    description: Publish the release once the files are up.
+    required: false
+    default: "false"
+  rollout:
+    description: With publish, offer it to this share of devices first, 1 to 100.
+    required: false
+  api-base:
+    description: The API address. Leave it unless you use purple's test API or your own domain.
+    required: false
+    default: https://api.usepurple.dev
+outputs:
+  release-id:
+    description: The release's ID.
+    value: ${{ steps.upload.outputs.release-id }}
+  status:
+    description: draft or published.
+    value: ${{ steps.upload.outputs.status }}
+runs:
+  using: composite
+  steps:
+    - id: upload
+      shell: bash
+      run: node "$GITHUB_ACTION_PATH/bin/purple.mjs" release
+      env:
+        PURPLE_API_KEY: ${{ inputs.api-key }}
+        PURPLE_PRODUCT: ${{ inputs.product }}
+        PURPLE_VERSION: ${{ inputs.version }}
+        PURPLE_CHANNEL: ${{ inputs.channel }}
+        PURPLE_BUILD: ${{ inputs.build }}
+        PURPLE_NOTES: ${{ inputs.notes }}
+        PURPLE_NOTES_FILE: ${{ inputs.notes-file }}
+        PURPLE_FILES: ${{ inputs.files }}
+        PURPLE_LINKS: ${{ inputs.links }}
+        PURPLE_REPLACE: ${{ inputs.replace }}
+        PURPLE_PUBLISH: ${{ inputs.publish }}
+        PURPLE_ROLLOUT: ${{ inputs.rollout }}
+        PURPLE_API_BASE: ${{ inputs.api-base }}

@@ -8,6 +8,7 @@ keep working offline with signed replies, plus free trials, floating seats and a
 | [Swift](swift/) | Mac apps, with Sparkle helpers. Swift 5.9+, macOS 12+ | Swift Package Manager: `https://github.com/usepurple/sdks` |
 | [.NET](dotnet/) | Windows and cross-platform apps. .NET Standard 2.0 and .NET 8 | `dotnet add package UsePurple.Sdk` |
 | [Node](node/) | Electron and Node apps. Node 18+ | `npm install @usepurple/sdk` |
+| [CLI](cli/) | Uploading builds and publishing updates from CI, with a GitHub Action | `npx @usepurple/cli` or `uses: usepurple/sdks/cli@1.0.0` |
 | [C](c/) | Native apps and plugins, and anything with a C FFI. C99 and libcurl | Source in `c/` |
 | [C++](cpp/) | C++17 apps and plugins (Qt, JUCE, wxWidgets...) | CMake `find_package(purple)`, Conan or vcpkg |
 | [Rust](rust/) | Rust apps, Tauri apps and command-line tools | `cargo add usepurple` |

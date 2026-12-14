@@ -1,0 +1,156 @@
+import { test } from "node:test";
+import assert from "node:assert";
+import { mkdtemp, writeFile, rm } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import os from "node:os";
+import path from "node:path";
+import { parseArgs, parseSpec, guessPlatform, guessArch, expandFiles, release } from "../purple.mjs";
+
+test("options come from flags first, then the environment", () => {
+  const o = parseArgs(["release", "2.4.1", "--product", "prd_a", "--file", "a.dmg", "--publish", "--rollout=25"], { PURPLE_FILES: "b.exe\n\nc.AppImage", PURPLE_CHANNEL: "beta", PURPLE_API_KEY: "pk_test_x" });
+  assert.strictEqual(o.command, "release");
+  assert.strictEqual(o.version, "2.4.1");
+  assert.strictEqual(o.product, "prd_a");
+  assert.strictEqual(o.channel, "beta");
+  assert.deepStrictEqual(o.files, ["a.dmg", "b.exe", "c.AppImage"]);
+  assert.strictEqual(o.publish, true);
+  assert.strictEqual(o.rollout, "25");
+  assert.strictEqual(o.apiKey, "pk_test_x");
+  assert.strictEqual(o.api, "https://api.usepurple.dev");
+  const env = parseArgs(["release"], { PURPLE_VERSION: "3.0.0", PURPLE_PUBLISH: "false", PURPLE_REPLACE: "true" });
+  assert.strictEqual(env.version, "3.0.0");
+  assert.strictEqual(env.publish, false);
+  assert.strictEqual(env.replace, true);
+  assert.throws(() => parseArgs(["release", "1.0", "--nope"]), /Unknown option/);
+  assert.throws(() => parseArgs(["release", "1.0", "a.dmg"]), /--file/);
+});
+
+test("specs and guesses", () => {
+  assert.deepStrictEqual(parseSpec("dist/My App.exe, arch=x86, min-os=10.0"), { target: "dist/My App.exe", arch: "x86", min_os: "10.0" });
+  assert.throws(() => parseSpec("a.dmg, colour=red"), /Unknown setting/);
+  assert.strictEqual(guessPlatform("MyApp-2.4.1.dmg"), "mac");
+  assert.strictEqual(guessPlatform("MyApp-2.4.1-mac.zip"), "mac");
+  assert.strictEqual(guessPlatform("MyApp Setup 2.4.1.exe"), "windows");
+  assert.strictEqual(guessPlatform("myapp_2.4.1_amd64.deb"), "linux");
+  assert.strictEqual(guessPlatform("MyApp.zip"), null);
+  assert.strictEqual(guessArch("MyApp-2.4.1.dmg", "mac"), "universal");
+  assert.strictEqual(guessArch("MyApp-2.4.1-arm64.dmg", "mac"), "arm64");
+  assert.strictEqual(guessArch("myapp_2.4.1_amd64.deb", "linux"), "x64");
+  assert.strictEqual(guessArch("MyApp-ia32.exe", "windows"), "x86");
+  assert.strictEqual(guessArch("MyApp.exe", "windows"), "x64");
+});
+
+test("wildcards match file names", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "purple-cli-"));
+  try {
+    await writeFile(path.join(dir, "MyApp-2.4.1-arm64.dmg"), "a");
+    await writeFile(path.join(dir, "MyApp-2.4.1-x64.dmg"), "b");
+    await writeFile(path.join(dir, "notes.txt"), "c");
+    assert.deepStrictEqual((await expandFiles(path.join(dir, "MyApp-*.dmg"))).map((f) => path.basename(f)), ["MyApp-2.4.1-arm64.dmg", "MyApp-2.4.1-x64.dmg"]);
+    await assert.rejects(expandFiles(path.join(dir, "*.exe")), /No file matches/);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+function fakeApi() {
+  const calls = [];
+  const state = { releases: [], files: new Map(), parts: new Map() };
+  const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+  const relOut = (r) => ({ ...r, files: [...state.files.values()].filter((f) => f.release_id === r.id && f.state === "ready") });
+  const fetchImpl = async (url, init) => {
+    const u = new URL(url);
+    const p = u.pathname.replace(/^\/v1/, "");
+    calls.push(`${init.method} ${p}`);
+    let m;
+    if (init.method === "GET" && (m = p.match(/^\/products\/([^/]+)\/releases$/))) return json(200, { releases: state.releases.map(relOut) });
+    if (init.method === "POST" && (m = p.match(/^\/products\/([^/]+)\/releases$/))) {
+      const b = JSON.parse(init.body);
+      const r = { id: `rel_${state.releases.length + 1}`, product_id: m[1], version: b.version, channel: b.channel, status: "draft", notes: b.notes };
+      state.releases.push(r);
+      return json(201, relOut(r));
+    }
+    if (init.method === "GET" && (m = p.match(/^\/releases\/([^/]+)$/))) return json(200, relOut(state.releases.find((r) => r.id === m[1])));
+    if (init.method === "POST" && (m = p.match(/^\/releases\/([^/]+)\/uploads$/))) {
+      const b = JSON.parse(init.body);
+      const id = `rf_${state.files.size + 1}`;
+      state.files.set(id, { id, release_id: m[1], platform: b.platform, arch: b.arch, filename: b.filename, size: b.size, state: "uploading" });
+      state.parts.set(id, []);
+      return json(201, { file_id: id, part_bytes: 4, parts: Math.ceil(b.size / 4) });
+    }
+    if (init.method === "PUT" && (m = p.match(/^\/release-files\/([^/]+)\/parts\/(\d+)$/))) {
+      state.parts.get(m[1])[Number(m[2]) - 1] = Buffer.from(init.body);
+      return json(200, { part: Number(m[2]), etag: `e${m[2]}` });
+    }
+    if (init.method === "POST" && (m = p.match(/^\/release-files\/([^/]+)\/complete$/))) {
+      const f = state.files.get(m[1]);
+      f.state = "ready";
+      f.sha256 = createHash("sha256").update(Buffer.concat(state.parts.get(m[1]))).digest("hex");
+      return json(200, relOut(state.releases.find((r) => r.id === f.release_id)));
+    }
+    if (init.method === "DELETE" && (m = p.match(/^\/release-files\/([^/]+)$/))) { state.files.delete(m[1]); return json(200, { deleted: true }); }
+    if (init.method === "POST" && (m = p.match(/^\/releases\/([^/]+)\/links$/))) {
+      const b = JSON.parse(init.body);
+      const id = `rf_${state.files.size + 1}`;
+      state.files.set(id, { id, release_id: m[1], platform: b.platform, arch: b.arch, url: b.url, state: "ready" });
+      return json(201, relOut(state.releases.find((r) => r.id === m[1])));
+    }
+    if (init.method === "PATCH" && (m = p.match(/^\/releases\/([^/]+)$/))) {
+      const r = state.releases.find((x) => x.id === m[1]);
+      const b = JSON.parse(init.body);
+      if (b.action === "publish") { r.status = "live"; r.rollout = b.rollout ?? 100; }
+      return json(200, relOut(r));
+    }
+    return json(404, { error: `No route ${init.method} ${p}` });
+  };
+  return { fetchImpl, calls, state };
+}
+
+test("uploads in parts, links, publishes, and reuses the release on a second run", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "purple-cli-"));
+  try {
+    await writeFile(path.join(dir, "MyApp-2.4.1.dmg"), "0123456789");
+    const api = fakeApi();
+    const quiet = () => {};
+    const base = { apiKey: "pk_test_x", api: "https://example.test", product: "prd_a", version: "2.4.1", channel: "stable", links: [], replace: false };
+    const rel = await release({ ...base, files: [path.join(dir, "MyApp-*.dmg")], links: ["https://cdn.example.com/MyApp-2.4.1-x64.exe"], publish: true, rollout: "20" }, { log: quiet, fetchImpl: api.fetchImpl });
+    assert.strictEqual(rel.status, "live");
+    assert.strictEqual(rel.rollout, 20);
+    assert.deepStrictEqual(rel.files.map((f) => `${f.platform}/${f.arch}`).sort(), ["mac/universal", "windows/x64"]);
+    assert.strictEqual(api.calls.filter((c) => c.startsWith("PUT")).length, 3);
+    await assert.rejects(release({ ...base, files: [path.join(dir, "MyApp-2.4.1.dmg")] }, { log: quiet, fetchImpl: api.fetchImpl }), /--replace/);
+    const again = await release({ ...base, files: [path.join(dir, "MyApp-2.4.1.dmg")], replace: true, publish: true }, { log: quiet, fetchImpl: api.fetchImpl });
+    assert.strictEqual(api.state.releases.length, 1);
+    assert.strictEqual(again.files.filter((f) => f.platform === "mac").length, 1);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("clear errors before anything is sent", async () => {
+  await assert.rejects(release({ files: [], links: [] }), /PURPLE_API_KEY/);
+  await assert.rejects(release({ apiKey: "k", product: "p", version: "1", channel: "nightly", files: [], links: [] }), /stable or beta/);
+  await assert.rejects(release({ apiKey: "k", product: "p", version: "1", channel: "stable", rollout: "0", files: [], links: [] }), /1 to 100/);
+});
+
+const live = process.env.PURPLE_API_KEY && process.env.PURPLE_API_BASE && process.env.PURPLE_TEST_PRODUCT;
+
+test("against a real purple API", { skip: !live }, async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "purple-cli-"));
+  try {
+    const big = Buffer.alloc(10 * 1024 * 1024 + 123, 7);
+    await writeFile(path.join(dir, "MyApp-9.9.9-arm64.dmg"), big);
+    const version = `9.9.${Date.now() % 100000}`;
+    const o = parseArgs(["release", version, "--product", process.env.PURPLE_TEST_PRODUCT, "--channel", "beta", "--file", path.join(dir, "MyApp-*.dmg"), "--link", "https://cdn.example.com/MyApp-9.9.9-x64.exe, size=1000", "--notes", "Fixes.", "--publish", "--rollout", "50"], process.env);
+    const rel = await release(o, { log: () => {} });
+    assert.strictEqual(rel.status, "live");
+    assert.strictEqual(rel.rollout, 50);
+    const mac = rel.files.find((f) => f.platform === "mac");
+    assert.strictEqual(mac.arch, "arm64");
+    assert.strictEqual(mac.size, big.length);
+    assert.strictEqual(mac.sha256, createHash("sha256").update(big).digest("hex"));
+    assert.ok(rel.files.find((f) => f.platform === "windows" && f.arch === "x64"));
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

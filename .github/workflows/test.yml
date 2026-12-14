@@ -19,6 +19,8 @@ jobs:
         with: { node-version: 22 }
       - working-directory: node
         run: npm install --no-save typescript@5 @types/node@22 && npm test
+      - working-directory: cli
+        run: npm test
 
   c:
     runs-on: ubuntu-latest
