@@ -46,6 +46,8 @@ enum class Reason {
     WrongVersion = PURPLE_WRONG_VERSION,
     NoLaunches = PURPLE_NO_LAUNCHES,
     ActivationLimit = PURPLE_ACTIVATION_LIMIT,
+    Tampered = PURPLE_TAMPERED,
+    VmLimit = PURPLE_VM_LIMIT,
 };
 
 /// The reason as purple writes it in every SDK: "no_license", "offline_too_long" and so on.
@@ -67,6 +69,7 @@ struct Config {
     std::optional<std::string> app_name;
     std::optional<std::string> bundle_id;      // Mac: whose managed preferences can set LicenseKey; default the app's own
     bool managed_key = true;                   // false: don't read a key set by IT
+    bool vm_check = true;
     std::optional<std::string> proxy;          // empty: HTTPS_PROXY/NO_PROXY, then the computer's setting (Windows, Mac);
                                                // "none": always direct; or a proxy like "http://proxy.corp:3128"
 };
@@ -200,6 +203,7 @@ public:
         c.app_name = detail::c(config.app_name);
         c.bundle_id = detail::c(config.bundle_id);
         c.managed_key_off = config.managed_key ? 0 : 1;
+        c.vm_check_off = config.vm_check ? 0 : 1;
         c.proxy = detail::c(config.proxy);
         char err[256] = {0};
         p_.reset(purple_new(&c, err, sizeof err));

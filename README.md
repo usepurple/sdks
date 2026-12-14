@@ -12,6 +12,9 @@ keep working offline with signed replies, plus free trials, floating seats and a
 | [C++](cpp/) | C++17 apps and plugins (Qt, JUCE, wxWidgets...) | CMake `find_package(purple)`, Conan or vcpkg |
 | [Rust](rust/) | Rust apps, Tauri apps and command-line tools | `cargo add usepurple` |
 | [Python](python/) | Python 3.9+ apps and tools | `pip install usepurple` |
+| [Java and Kotlin](java/) | Java 11+ and Kotlin apps and tools on Mac, Windows and Linux | Gradle or Maven: `dev.usepurple:purple` |
+| [Android](android/) | Android 8.0+ apps sold outside Google Play, in Java or Kotlin | Gradle: `dev.usepurple:purple-android` |
+| [Go](go/) | Go 1.21+ apps and command-line tools | `go get github.com/usepurple/sdks/go` |
 | [Unity](unity/) | Unity 2021.3+ games and apps, Mono and IL2CPP | Package Manager: `https://github.com/usepurple/sdks.git?path=unity` |
 | [Unreal Engine](unreal/) | Unreal Engine 5.3+ games and apps, C++ and Blueprints | The zip on the [latest release](https://github.com/usepurple/sdks/releases/latest), or copy `unreal/Purple`, into your project's `Plugins/` |
 
@@ -46,7 +49,7 @@ see [SECURITY.md](SECURITY.md).
   so they can't be activated this way.
 - **Floating seats.** On a floating tier, a key's seats are shared: each open copy of the app holds one. Replies say
   `floating`, `lease_expires_at` and `heartbeat_seconds`. While the app runs, the SDK checks in every
-  `heartbeat_seconds` (Swift, .NET and Node do it on their own; with C, call `purple_check` from a timer), and tells
+  `heartbeat_seconds` (Swift, .NET, Node, Java, Android and Go do it on their own; with C, call `purple_check` from a timer), and tells
   the app when the answer changes (`onStateChange`, `StateChanged`). `release` (C: `purple_release`) gives the seat
   back when the app quits and keeps the key; the next `check` takes a seat again. When every seat is in use the
   reason is `no_seats` (with purple's message), the key is kept, and the SDK tries again every minute. A saved floating
@@ -54,7 +57,7 @@ see [SECURITY.md](SECURITY.md).
   never goes online uses a license file, which holds one seat until it's released.
 - **Know the device**: `deviceId` = lowercase hex SHA-256 of `purple-device-v1:{product_id}:{machine id}`, where the
   machine id is the Mac's `IOPlatformUUID`, Windows' `MachineGuid`, or Linux's `/etc/machine-id`, lowercased and
-  trimmed. Every SDK gives the same value on the same machine.
+  trimmed (on Android, `android:` and the device's `ANDROID_ID`). Every SDK gives the same value on the same machine.
 - **Check for updates**: `POST /v1/updates` with the app's version, platform, architecture, channel and (when there is
   one) the license key, all in a JSON body so the key never appears in an address that might be logged. Downloads are
   checked against the SHA-256 purple sends.
@@ -66,7 +69,7 @@ see [SECURITY.md](SECURITY.md).
 | Field | Meaning |
 | --- | --- |
 | `valid` | Use the paid features. |
-| `reason` | Why not, when `valid` is false: `no_license`, `not_activated`, `expired`, `disabled`, `wrong_product`, `wrong_device`, `offline_too_long`, `clock_changed`, `bad_signature`, `no_seats` (a floating key with every seat in use), `wrong_version` (the key is for other major versions), `no_launches`, `activation_limit` (every device the key allows is in use), `server` (purple said no; see `message`). |
+| `reason` | Why not, when `valid` is false: `no_license`, `not_activated`, `expired`, `disabled`, `wrong_product`, `wrong_device`, `offline_too_long`, `clock_changed`, `bad_signature`, `no_seats` (a floating key with every seat in use), `wrong_version` (the key is for other major versions), `no_launches`, `activation_limit` (every device the key allows is in use), `tampered` (a modified copy of the app), `vm_limit` (a virtual machine the key doesn't allow), `server` (purple said no; see `message`). |
 | `message` | purple's own words, to show the person (for example "This license key has reached the activation limit."). |
 | `offline` | This answer came from the saved reply, not from purple just now. |
 | `license` | The signed payload: tier, status, expiry, devices used and allowed, launches, and so on. |
@@ -81,7 +84,7 @@ app can't keep running offline on an earlier yes.
 
 One small JSON file per product: the key, the instance, the last reply and the latest time seen. On a Mac (Swift) the
 key is kept in the Keychain instead. Default folders: `~/Library/Application Support/purple/`, `%APPDATA%\purple\`,
-`$XDG_CONFIG_HOME/purple/` (or `~/.config/purple/`). Every SDK lets the app choose its own folder.
+`$XDG_CONFIG_HOME/purple/` (or `~/.config/purple/`), and the app's no-backup folder on Android. Every SDK lets the app choose its own folder.
 
 ## Business deployment
 
@@ -96,7 +99,7 @@ first launch with nothing to type. At each `check`, every SDK looks for a key IT
    Linux) or `%ProgramData%\purple\` (Windows).
 
 A key from IT that differs from the saved one is activated silently. If purple refuses it, the key the app already has
-carries on, so a mistake by IT signs no one out. Each SDK has an option to turn this off.
+carries on, so a mistake by IT signs no one out. Each SDK has an option to turn this off. On Android it's always off.
 
 Proxies: an app can name a proxy, or turn proxies off to always go direct. Otherwise the SDKs use `HTTPS_PROXY` (or `ALL_PROXY`)
 unless `NO_PROXY` covers the address, then the computer's own proxy setting on Windows and Mac. This computer itself
@@ -116,6 +119,8 @@ can't be opened there. Every SDK handles the sealing and keeps working offline w
 | Python | `purple.protected_value("presets_key")` |
 | Rust | `purple.protected_value("presets_key")` |
 | Swift | `purple.protectedValue("presets_key")` |
+| Java / Android | `purple.protectedValue("presets_key")` |
+| Go | `client.ProtectedValue("presets_key")` |
 | .NET / Unity | `client.ProtectedValue("presets_key")` |
 | C / C++ | `purple_protected_value(p, "presets_key", buf, sizeof buf)` / `client.protected_value("presets_key")` |
 | Unreal | `ProtectedValue("presets_key")` on the purple subsystem |
@@ -136,6 +141,8 @@ It's true only while the license is valid and includes the code; a refused reply
 | Python | `purple.has_feature("export_pdf")` |
 | Rust | `purple.has_feature("export_pdf")` |
 | Swift | `purple.hasFeature("export_pdf")` |
+| Java / Android | `purple.hasFeature("export_pdf")` |
+| Go | `client.HasFeature("export_pdf")` |
 | .NET / Unity | `client.HasFeature("export_pdf")` |
 | C / C++ | `purple_has_feature(p, "export_pdf")` / `state.has_feature("export_pdf")` |
 | Unreal | `HasFeature(State, "export_pdf")` on the purple subsystem |
@@ -150,6 +157,8 @@ A tier can give each key a number of units, such as exports, minutes or credits,
 | Python | `purple.record_usage(1)` |
 | Rust | `purple.record_usage(1)` |
 | Swift | `await purple.recordUsage(1)` |
+| Java / Android | `purple.recordUsage(1)` |
+| Go | `client.RecordUsage(ctx, 1)` |
 | .NET / Unity | `await client.RecordUsageAsync(1)` |
 | C / C++ | `purple_record_usage(p, 1)` / `client.record_usage(1)` |
 | Unreal | `RecordUsage(1, Done)` or the Record Usage node |
@@ -164,6 +173,16 @@ signature, or makes whoever patched it sign it as someone else. In purple, set y
 on the product and choose what happens to a modified copy: record it (the default), stop sending it protected content,
 or refuse the key (reason `tampered`). Nothing is sent about the person, and on Linux only the hash is sent. Turn it off
 with the SDK's integrity-check option (`integrityCheck: false`, `integrity_check=False`, and so on).
+
+## Virtual machines
+
+With each activation, check and trial, every SDK tells purple whether the app is running in a virtual machine, and
+which one: VMware, VirtualBox, Parallels, Hyper-V, QEMU, KVM, Xen, Apple Virtualization, the Android emulator, or a
+cloud server on Amazon, Google, DigitalOcean or OpenStack. WSL 2 counts as one, and so does a container inside one. A
+physical computer sends nothing. In purple, each tier allows any number of virtual machines, a set number, or none,
+and a single key can follow its tier, allow none, allow a set number or allow any. A refused activation or check has
+the reason `vm_limit`, and a trial can't start in a virtual machine when the trial tier allows none. Turn the check
+off with the SDK's vm-check option (`vmCheck: false`, `vm_check=False`, and so on).
 
 ## Merged products
 

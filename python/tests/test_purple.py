@@ -73,6 +73,11 @@ class Vectors(unittest.TestCase):
             self.assertFalse(p.has_feature(c))
         self.assertFalse(self.mk(st, product="prod_other", keys=(f["public_key"],)).has_feature(f["has"][0]))
 
+    def test_vm_classify(self):
+        for c in V["vm"]["cases"]:
+            self.assertEqual(usepurple.vm_classify(c["vendor"], c["product"], c["hypervisor"]), c["vm"], c)
+        self.assertEqual(Reason("vm_limit"), Reason.VM_LIMIT)
+
     def test_usage(self):
         u = V["usage"]
         st = MemoryStore()
@@ -122,7 +127,7 @@ class Vectors(unittest.TestCase):
             return {"payload": payload, "signature": sig}
 
         good = signed()
-        for code, kept in (("unavailable", False), ("tampered", True), ("expired", True), ("disabled", True), ("wrong_version", True), ("no_launches", True)):
+        for code, kept in (("unavailable", False), ("tampered", True), ("expired", True), ("disabled", True), ("wrong_version", True), ("no_launches", True), ("vm_limit", True)):
             st = MemoryStore()
             st.write(json.dumps({"v": 1, "license_key": "K", "instance_id": "inst-1", "payload": good["payload"], "signature": good["signature"], "latest_seen": None, "beta": False, "beta_allowed": None}))
             p = self.mk(st, keys=(pub,))

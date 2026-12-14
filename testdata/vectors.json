@@ -119,5 +119,148 @@
     "left": 60,
     "period": "month",
     "resets_at": "2027-01-01T00:00:00.000Z"
+  },
+  "vm": {
+    "note": "classify(vendor, product, hypervisor) gives the virtual machine's name, or an empty string for a physical computer.",
+    "cases": [
+      {
+        "vendor": "VMware, Inc.",
+        "product": "VMware Virtual Platform",
+        "hypervisor": true,
+        "vm": "vmware"
+      },
+      {
+        "vendor": "",
+        "product": "VMware20,1",
+        "hypervisor": true,
+        "vm": "vmware"
+      },
+      {
+        "vendor": "innotek GmbH",
+        "product": "VirtualBox",
+        "hypervisor": true,
+        "vm": "virtualbox"
+      },
+      {
+        "vendor": "Parallels Software International Inc.",
+        "product": "Parallels Virtual Platform",
+        "hypervisor": true,
+        "vm": "parallels"
+      },
+      {
+        "vendor": "",
+        "product": "Parallels-ARM",
+        "hypervisor": true,
+        "vm": "parallels"
+      },
+      {
+        "vendor": "QEMU",
+        "product": "Standard PC (Q35 + ICH9, 2009)",
+        "hypervisor": true,
+        "vm": "qemu"
+      },
+      {
+        "vendor": "Red Hat",
+        "product": "KVM",
+        "hypervisor": true,
+        "vm": "kvm"
+      },
+      {
+        "vendor": "Xen",
+        "product": "HVM domU",
+        "hypervisor": true,
+        "vm": "xen"
+      },
+      {
+        "vendor": "Bochs",
+        "product": "Bochs",
+        "hypervisor": true,
+        "vm": "bochs"
+      },
+      {
+        "vendor": "BHYVE",
+        "product": "BHYVE",
+        "hypervisor": true,
+        "vm": "bhyve"
+      },
+      {
+        "vendor": "",
+        "product": "VirtualMac2,1",
+        "hypervisor": true,
+        "vm": "apple"
+      },
+      {
+        "vendor": "Microsoft Corporation",
+        "product": "Virtual Machine",
+        "hypervisor": false,
+        "vm": "hyperv"
+      },
+      {
+        "vendor": "Amazon EC2",
+        "product": "m5.large",
+        "hypervisor": true,
+        "vm": "amazon"
+      },
+      {
+        "vendor": "Google",
+        "product": "Google Compute Engine",
+        "hypervisor": true,
+        "vm": "google"
+      },
+      {
+        "vendor": "DigitalOcean",
+        "product": "Droplet",
+        "hypervisor": true,
+        "vm": "digitalocean"
+      },
+      {
+        "vendor": "OpenStack Foundation",
+        "product": "OpenStack Nova",
+        "hypervisor": true,
+        "vm": "openstack"
+      },
+      {
+        "vendor": "ranchu",
+        "product": "sdk_gphone64_arm64",
+        "hypervisor": false,
+        "vm": "android_emulator"
+      },
+      {
+        "vendor": "",
+        "product": "",
+        "hypervisor": true,
+        "vm": "other"
+      },
+      {
+        "vendor": "Apple Inc.",
+        "product": "Mac14,3",
+        "hypervisor": false,
+        "vm": ""
+      },
+      {
+        "vendor": "Dell Inc.",
+        "product": "XPS 15 9530",
+        "hypervisor": false,
+        "vm": ""
+      },
+      {
+        "vendor": "Microsoft Corporation",
+        "product": "Surface Laptop 5",
+        "hypervisor": false,
+        "vm": ""
+      },
+      {
+        "vendor": "LENOVO",
+        "product": "KVMX 20XW",
+        "hypervisor": false,
+        "vm": ""
+      },
+      {
+        "vendor": "",
+        "product": "",
+        "hypervisor": false,
+        "vm": ""
+      }
+    ]
   }
 }

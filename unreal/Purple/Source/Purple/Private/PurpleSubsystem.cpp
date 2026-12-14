@@ -12,7 +12,7 @@
 
 DEFINE_LOG_CATEGORY_STATIC(LogPurple, Log, All);
 
-static_assert(static_cast<int>(EPurpleReason::Ok) == PURPLE_OK && static_cast<int>(EPurpleReason::Tampered) == PURPLE_TAMPERED,
+static_assert(static_cast<int>(EPurpleReason::Ok) == PURPLE_OK && static_cast<int>(EPurpleReason::VmLimit) == PURPLE_VM_LIMIT,
 	"EPurpleReason must follow purple_reason");
 
 /** The C library's handle, shared with background tasks so it outlives the subsystem while a call is running. */

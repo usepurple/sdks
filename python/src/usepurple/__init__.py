@@ -38,7 +38,7 @@ __version__ = "1.0.0"
 __all__ = [
     "Purple", "LicenseState", "License", "Reason", "Outcome", "Usage", "UsageResult", "Update", "UpdateFile", "UpdateCheck",
     "Store", "FileStore", "MemoryStore", "verify_signature", "decode_payload", "device_id_for", "raw_machine_id",
-    "managed_license_key", "open_sealed", "integrity_report",
+    "managed_license_key", "open_sealed", "integrity_report", "vm_classify", "vm_report",
 ]
 
 DEFAULT_API = "https://api.usepurple.dev"
@@ -63,6 +63,7 @@ class Reason(str, Enum):
     NO_LAUNCHES = "no_launches"
     ACTIVATION_LIMIT = "activation_limit"
     TAMPERED = "tampered"
+    VM_LIMIT = "vm_limit"
     SERVER = "server"
 
     def __str__(self) -> str:
@@ -73,7 +74,7 @@ _FROM_CODE = {
     "key_not_found": Reason.NO_LICENSE, "instance_not_found": Reason.NOT_ACTIVATED, "disabled": Reason.DISABLED,
     "expired": Reason.EXPIRED, "wrong_version": Reason.WRONG_VERSION, "no_launches": Reason.NO_LAUNCHES,
     "activation_limit": Reason.ACTIVATION_LIMIT, "no_seats": Reason.NO_SEATS,
-    "tampered": Reason.TAMPERED,
+    "tampered": Reason.TAMPERED, "vm_limit": Reason.VM_LIMIT,
 }
 
 
@@ -283,7 +284,7 @@ def _ed_verify(key: bytes, message: bytes, sig: bytes) -> bool:
         return _ed25519.verify(key, message, sig)
 
 
-_KEPT_REFUSALS = ("disabled", "expired", "wrong_version", "no_launches", "tampered")
+_KEPT_REFUSALS = ("disabled", "expired", "wrong_version", "no_launches", "tampered", "vm_limit")
 
 
 def verify_signature(payload: str, signature: str, public_keys: Iterable[str]) -> bool:
@@ -470,6 +471,80 @@ def integrity_report(exe: Optional[str] = None) -> Optional[str]:
     return out
 
 
+_VM_PATTERNS = (
+    ((" vmware",), "vmware"),
+    ((" virtualbox", " innotek"), "virtualbox"),
+    ((" parallels",), "parallels"),
+    ((" qemu",), "qemu"),
+    ((" kvm ",), "kvm"),
+    ((" xen ", " hvm domu "), "xen"),
+    ((" bochs",), "bochs"),
+    ((" bhyve",), "bhyve"),
+    ((" virtualmac",), "apple"),
+    ((" microsoft corporation virtual machine ",), "hyperv"),
+    ((" amazon ec2 ",), "amazon"),
+    ((" google compute engine ",), "google"),
+    ((" digitalocean",), "digitalocean"),
+    ((" openstack",), "openstack"),
+    ((" goldfish ", " ranchu ", " sdk gphone"), "android_emulator"),
+)
+
+
+def vm_classify(vendor: str, product: str, hypervisor: bool) -> str:
+    text = " " + " ".join(re.sub(r"[^a-z0-9]+", " ", f"{vendor or ''} {product or ''}".lower()).split()) + " "
+    for needles, name in _VM_PATTERNS:
+        if any(n in text for n in needles):
+            return name
+    return "other" if hypervisor else ""
+
+
+_VM: List[Optional[str]] = []
+
+
+def _read_text(path: str) -> str:
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def _vm_inputs() -> "tuple[str, str, bool]":
+    if sys.platform == "darwin":
+        def sysctl(name: str) -> str:
+            try:
+                return subprocess.run(["/usr/sbin/sysctl", "-n", name], capture_output=True, text=True, timeout=5).stdout.strip()
+            except (OSError, subprocess.SubprocessError):
+                return ""
+        return "", sysctl("hw.model"), sysctl("kern.hv_vmm_present") == "1"
+    if sys.platform == "win32":
+        try:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\BIOS") as k:
+                def value(name: str) -> str:
+                    try:
+                        return str(winreg.QueryValueEx(k, name)[0])
+                    except OSError:
+                        return ""
+                return value("SystemManufacturer"), value("SystemProductName"), False
+        except (OSError, ImportError):
+            return "", "", False
+    dmi = "/sys/class/dmi/id/"
+    vendor = " ".join(x for x in (_read_text(dmi + "sys_vendor"), _read_text(dmi + "board_vendor"), _read_text("/sys/hypervisor/type")) if x)
+    flags = next((line for line in _read_text("/proc/cpuinfo").splitlines() if line.startswith("flags")), "")
+    return vendor, _read_text(dmi + "product_name"), " hypervisor" in f" {flags} "
+
+
+def vm_report() -> Optional[str]:
+    if not _VM:
+        try:
+            vendor, product, hypervisor = _vm_inputs()
+            _VM.append(vm_classify(vendor, product, hypervisor) or None)
+        except Exception:
+            _VM.append(None)
+    return _VM[0]
+
+
 def open_sealed(device_secret: str, instance_id: str, sealed: Dict[str, Any]) -> str:
     """Opens protected content: ChaCha20-Poly1305 with the copy's secret, bound to its instance ID. Raises ValueError."""
     if sealed.get("alg") != "chacha20-poly1305":
@@ -495,6 +570,7 @@ class Purple:
         now: Optional[Callable[[], _dt.datetime]] = None,
         managed_key: bool = True,
         integrity_check: bool = True,
+        vm_check: bool = True,
         bundle_id: Optional[str] = None,
         vendor: Optional[str] = None,
         app_name: Optional[str] = None,
@@ -541,6 +617,7 @@ class Purple:
         self._lock = threading.RLock()
         self._managed = managed_key
         self._integrity = integrity_check
+        self._vm_check = vm_check
         self.bundle_id, self.vendor, self.app_name = bundle_id, vendor, app_name
         if proxy is False:
             handler = urllib.request.ProxyHandler({})
@@ -619,6 +696,10 @@ class Purple:
                 rep = integrity_report()
                 if rep:
                     body["integrity"] = rep
+            if self._vm_check:
+                vm = vm_report()
+                if vm:
+                    body["vm"] = vm
         body.update(extra or {})
         return self._request("POST", f"{self.api_base}/v1/licenses/{kind}", body)
 
@@ -827,8 +908,11 @@ class Purple:
             s = self._load()
             if s.get("license_key"):
                 return self.check()
-            r = self._request("POST", f"{self.api_base}/v1/trials/start",
-                              {"product_id": self.product_id, "fingerprint": self.device_id(), "instance_name": self.device_name, "app_version": self.app_version})
+            trial_body = {"product_id": self.product_id, "fingerprint": self.device_id(), "instance_name": self.device_name, "app_version": self.app_version}
+            vm = vm_report() if self._vm_check else None
+            if vm:
+                trial_body["vm"] = vm
+            r = self._request("POST", f"{self.api_base}/v1/trials/start", trial_body)
             if r is None:
                 return self.status() if s.get("trial") else LicenseState(valid=False, reason=Reason.SERVER, message=_UNREACHABLE, offline=True)
             status, j = r
@@ -838,7 +922,7 @@ class Purple:
             if not payload or not sig:
                 if status >= 500 and s.get("trial"):
                     return self.status()
-                return LicenseState(valid=False, reason=Reason.SERVER, message=message, offline=False)
+                return LicenseState(valid=False, reason=_reason_for(j.get("error_code"), Reason.SERVER), message=message, offline=False)
             lic = decode_payload(payload)
             t = {**s, "trial": True, "license_key": None, "instance_id": lic.raw.get("instance_id") if lic else None, "payload": payload, "signature": sig}
             st = self._judge(t, payload, sig, False, message)

@@ -25,6 +25,7 @@
 #  include <CoreFoundation/CoreFoundation.h>
 #  include <IOKit/IOKitLib.h>
 #  include <CFNetwork/CFNetwork.h>
+#  include <sys/sysctl.h>
 #endif
 
 #define DEFAULT_API "https://api.usepurple.dev"
@@ -33,7 +34,7 @@
 struct purple_handle {
     char *product_id, *app_version, *app_released_at, *api_base, *device_name, *store_path, *machine_id;
     char *vendor, *app_name, *bundle_id, *proxy;   /* business deployment */
-    int managed_off, integrity_off;
+    int managed_off, integrity_off, vm_off;
     char **keys;
     size_t key_count;
     long timeout;
@@ -59,7 +60,7 @@ void purple_test_set_now(purple_t *p, long long unix_seconds) { p->now_override 
 const char *purple_reason_name(purple_reason r) {
     static const char *names[] = {"ok", "no_license", "not_activated", "expired", "disabled", "wrong_product", "wrong_device",
                                   "offline_too_long", "clock_changed", "bad_signature", "server", "no_seats",
-                                  "wrong_version", "no_launches", "activation_limit", "tampered"};
+                                  "wrong_version", "no_launches", "activation_limit", "tampered", "vm_limit"};
     return (unsigned)r < sizeof names / sizeof names[0] ? names[r] : "server";
 }
 
@@ -75,6 +76,7 @@ static purple_reason reason_for(const char *code, purple_reason fallback) {
     if (!strcmp(code, "activation_limit")) return PURPLE_ACTIVATION_LIMIT;
     if (!strcmp(code, "no_seats")) return PURPLE_NO_SEATS;
     if (!strcmp(code, "tampered")) return PURPLE_TAMPERED;
+    if (!strcmp(code, "vm_limit")) return PURPLE_VM_LIMIT;
     return fallback;
 }
 
@@ -542,6 +544,7 @@ purple_t *purple_new(const purple_config *cfg, char *err, size_t err_len) {
     p->proxy = dup_or_null(cfg->proxy);
     p->managed_off = cfg->managed_key_off;
     p->integrity_off = cfg->integrity_check_off;
+    p->vm_off = cfg->vm_check_off;
     p->machine_id = dup_or_null(cfg->machine_id);
     p->keys = (char **)calloc(cfg->public_key_count, sizeof(char *));
     for (i = 0; i < cfg->public_key_count; i++) p->keys[p->key_count++] = strdup(cfg->public_keys[i] ? cfg->public_keys[i] : "");
@@ -595,7 +598,7 @@ static void copy_license_json(char *out, size_t cap, const char *raw) {
 }
 
 static int keep_reply(purple_t *p, const char *payload, const char *sig, const char *code) {
-    static const char *const kept[] = { "disabled", "expired", "wrong_version", "no_launches", "tampered" };
+    static const char *const kept[] = { "disabled", "expired", "wrong_version", "no_launches", "tampered", "vm_limit" };
     uint8_t *raw;
     long n;
     pj *lic;
@@ -775,6 +778,111 @@ const char *purple_integrity_report(void) {
     return report;
 }
 
+const char *purple_vm_classify(const char *vendor, const char *product, int hypervisor) {
+    static const struct { const char *needles[3]; const char *name; } patterns[] = {
+        {{" vmware"}, "vmware"},
+        {{" virtualbox", " innotek"}, "virtualbox"},
+        {{" parallels"}, "parallels"},
+        {{" qemu"}, "qemu"},
+        {{" kvm "}, "kvm"},
+        {{" xen ", " hvm domu "}, "xen"},
+        {{" bochs"}, "bochs"},
+        {{" bhyve"}, "bhyve"},
+        {{" virtualmac"}, "apple"},
+        {{" microsoft corporation virtual machine "}, "hyperv"},
+        {{" amazon ec2 "}, "amazon"},
+        {{" google compute engine "}, "google"},
+        {{" digitalocean"}, "digitalocean"},
+        {{" openstack"}, "openstack"},
+        {{" goldfish ", " ranchu ", " sdk gphone"}, "android_emulator"},
+    };
+    const char *parts[2];
+    char text[1100];
+    size_t n = 0, i, k;
+    int space = 1;
+    parts[0] = vendor ? vendor : "";
+    parts[1] = product ? product : "";
+    text[n++] = ' ';
+    for (i = 0; i < 2; i++) {
+        const char *c;
+        for (c = parts[i]; *c && n < sizeof text - 2; c++) {
+            char ch = *c;
+            if (ch >= 'A' && ch <= 'Z') ch = (char)(ch - 'A' + 'a');
+            if ((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9')) { text[n++] = ch; space = 0; }
+            else if (!space) { text[n++] = ' '; space = 1; }
+        }
+        if (!space) { text[n++] = ' '; space = 1; }
+    }
+    text[n] = 0;
+    for (i = 0; i < sizeof patterns / sizeof patterns[0]; i++)
+        for (k = 0; k < 3 && patterns[i].needles[k]; k++)
+            if (strstr(text, patterns[i].needles[k])) return patterns[i].name;
+    return hypervisor ? "other" : "";
+}
+
+#if !defined(__APPLE__) && !defined(_WIN32)
+static void vm_read(const char *path, char *out, size_t cap) {
+    FILE *f = fopen(path, "r");
+    size_t n = 0;
+    out[0] = 0;
+    if (!f) return;
+    n = fread(out, 1, cap - 1, f);
+    fclose(f);
+    out[n] = 0;
+    while (n && (out[n - 1] == '\n' || out[n - 1] == '\r' || out[n - 1] == ' ')) out[--n] = 0;
+}
+#endif
+
+const char *purple_vm_report(void) {
+    static char memo[32];
+    static int done;
+    char vendor[600] = {0}, product[300] = {0};
+    int hypervisor = 0;
+    if (done) return *memo ? memo : NULL;
+    done = 1;
+#if defined(__APPLE__)
+    {
+        size_t len = sizeof product - 1;
+        int present = 0;
+        if (sysctlbyname("hw.model", product, &len, NULL, 0) != 0) product[0] = 0;
+        else product[len < sizeof product ? len : sizeof product - 1] = 0;
+        len = sizeof present;
+        if (sysctlbyname("kern.hv_vmm_present", &present, &len, NULL, 0) == 0) hypervisor = present == 1;
+    }
+#elif defined(_WIN32)
+    {
+        DWORD len = sizeof vendor;
+        if (RegGetValueA(HKEY_LOCAL_MACHINE, "HARDWARE\\DESCRIPTION\\System\\BIOS", "SystemManufacturer", RRF_RT_REG_SZ, NULL, vendor, &len) != ERROR_SUCCESS) vendor[0] = 0;
+        len = sizeof product;
+        if (RegGetValueA(HKEY_LOCAL_MACHINE, "HARDWARE\\DESCRIPTION\\System\\BIOS", "SystemProductName", RRF_RT_REG_SZ, NULL, product, &len) != ERROR_SUCCESS) product[0] = 0;
+    }
+#else
+    {
+        static const char *const sources[] = { "/sys/class/dmi/id/sys_vendor", "/sys/class/dmi/id/board_vendor", "/sys/hypervisor/type" };
+        char part[200], line[16384];
+        size_t i;
+        FILE *f;
+        for (i = 0; i < sizeof sources / sizeof sources[0]; i++) {
+            vm_read(sources[i], part, sizeof part);
+            if (*part && strlen(vendor) + strlen(part) + 2 < sizeof vendor) { if (*vendor) strcat(vendor, " "); strcat(vendor, part); }
+        }
+        vm_read("/sys/class/dmi/id/product_name", product, sizeof product);
+        f = fopen("/proc/cpuinfo", "r");
+        if (f) {
+            while (fgets(line, sizeof line, f)) {
+                if (strncmp(line, "flags", 5)) continue;
+                { size_t m = strlen(line); if (m && line[m - 1] == '\n') line[m - 1] = ' '; else if (m + 1 < sizeof line) { line[m] = ' '; line[m + 1] = 0; } }
+                hypervisor = strstr(line, " hypervisor ") != NULL;
+                break;
+            }
+            fclose(f);
+        }
+    }
+#endif
+    snprintf(memo, sizeof memo, "%s", purple_vm_classify(vendor, product, hypervisor));
+    return *memo ? memo : NULL;
+}
+
 /* This copy's own secret (32 random bytes, base64url), made once and kept beside the saved state. Protected content is
  * sealed with it. Returns 1 with out filled, 0 if no randomness was available. */
 static int random_bytes(uint8_t *b, size_t n) {
@@ -949,6 +1057,7 @@ static long call_with(purple_t *p, const char *kind, const saved_t *s, long amou
         if (device_secret(p, secret)) { pp_buf_adds(&body, ",\"device_secret\":"); pp_buf_json_string(&body, secret); }
         crypto_wipe(secret, sizeof secret);
         if (!p->integrity_off) { pp_buf_adds(&body, ",\"integrity\":"); pp_buf_json_string(&body, purple_integrity_report()); }
+        if (!p->vm_off && purple_vm_report()) { pp_buf_adds(&body, ",\"vm\":"); pp_buf_json_string(&body, purple_vm_report()); }
     }
     if (amount) { char a[32]; snprintf(a, sizeof a, "%ld", amount); pp_buf_adds(&body, ",\"amount\":"); pp_buf_json_string(&body, a); }
     pp_buf_adds(&body, "}");
@@ -1203,6 +1312,7 @@ purple_state purple_start_trial(purple_t *p) {
     pp_buf_adds(&body, ",\"fingerprint\":"); pp_buf_json_string(&body, purple_device_id(p));
     pp_buf_adds(&body, ",\"instance_name\":"); pp_buf_json_string(&body, p->device_name);
     pp_buf_adds(&body, ",\"app_version\":"); pp_buf_json_string(&body, p->app_version);
+    if (!p->vm_off && purple_vm_report()) { pp_buf_adds(&body, ",\"vm\":"); pp_buf_json_string(&body, purple_vm_report()); }
     pp_buf_adds(&body, "}");
     snprintf(url, sizeof url, "%s/v1/trials/start", p->api_base);
     status = http(p, "POST", url, body.s, &out);
@@ -1213,7 +1323,7 @@ purple_state purple_start_trial(purple_t *p) {
     if (!j || !payload || !sig) {
         int had = s.trial && s.payload;
         if (had && (!j || status >= 500)) { pj_free(j); saved_free(&s); return purple_status(p); }
-        r = fail(blank(NULL, !j), PURPLE_SERVER, j ? msg : "Couldn't reach the license server. Check your internet connection and try again.");
+        r = fail(blank(NULL, !j), j ? reason_for(pj_str(j, "error_code"), PURPLE_SERVER) : PURPLE_SERVER, j ? msg : "Couldn't reach the license server. Check your internet connection and try again.");
         pj_free(j); saved_free(&s);
         return r;
     }

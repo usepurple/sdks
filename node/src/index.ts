@@ -24,18 +24,18 @@ const DEFAULT_API = "https://api.usepurple.dev";
 const DAY = 86_400_000;
 
 export type Reason = "no_license" | "not_activated" | "expired" | "disabled" | "wrong_product" | "wrong_device" | "offline_too_long" | "clock_changed" | "bad_signature" | "no_seats"
-  | "wrong_version" | "no_launches" | "activation_limit" | "tampered" | "server";
+  | "wrong_version" | "no_launches" | "activation_limit" | "tampered" | "vm_limit" | "server";
 
 /** purple's stable reason for refusing a request. The `message` text is for people and may change; these don't. */
 export type ErrorCode = "invalid_request" | "rate_limited" | "key_not_found" | "instance_not_found" | "disabled" | "expired" | "wrong_version"
-  | "no_launches" | "activation_limit" | "no_seats" | "registration_required" | "unavailable" | "tampered" | "usage_limit";
+  | "no_launches" | "activation_limit" | "no_seats" | "registration_required" | "unavailable" | "tampered" | "usage_limit" | "vm_limit";
 
 /** The Reason for a refusal purple explained with an error code. */
 function reasonFor(code: unknown, fallback: Reason): Reason {
   switch (code) {
     case "key_not_found": return "no_license";
     case "instance_not_found": return "not_activated";
-    case "disabled": case "expired": case "wrong_version": case "no_launches": case "activation_limit": case "no_seats": case "tampered": return code;
+    case "disabled": case "expired": case "wrong_version": case "no_launches": case "activation_limit": case "no_seats": case "tampered": case "vm_limit": return code;
     default: return fallback;
   }
 }
@@ -208,6 +208,7 @@ export interface PurpleOptions {
    * signed it (macOS code signing, Windows Authenticode), with the SHA-256 of the app's file. Default true.
    */
   integrityCheck?: boolean;
+  vmCheck?: boolean;
   /** Mac: the app's bundle ID, whose managed preferences (a configuration profile) can set LicenseKey. */
   bundleId?: string;
   /** Windows: the policy folders, HKLM\SOFTWARE\Policies\<vendor>\<appName>, whose LicenseKey value IT can set. */
@@ -255,7 +256,7 @@ const empty = (): Saved => ({ v: 1, license_key: null, instance_id: null, payloa
 
 const b64urlToBuf = (s: string) => Buffer.from(s.replace(/-/g, "+").replace(/_/g, "/"), "base64");
 
-const KEPT_REFUSALS: string[] = ["disabled", "expired", "wrong_version", "no_launches", "tampered"];
+const KEPT_REFUSALS: string[] = ["disabled", "expired", "wrong_version", "no_launches", "tampered", "vm_limit"];
 
 /** True if `signature` (base64url) is a valid Ed25519 signature of `payload` by one of `publicKeys` (base64, raw 32 bytes). */
 export function verifySignature(payload: string, signature: string, publicKeys: string[]): boolean {
@@ -309,6 +310,59 @@ export function integrityReport(exePath: string = process.execPath): string | nu
   const out = JSON.stringify({ v: 1, os, signed, signer, sha256 });
   if (exePath === process.execPath) integrityMemo = out;
   return out;
+}
+
+const VM_PATTERNS: [string[], string][] = [
+  [[" vmware"], "vmware"],
+  [[" virtualbox", " innotek"], "virtualbox"],
+  [[" parallels"], "parallels"],
+  [[" qemu"], "qemu"],
+  [[" kvm "], "kvm"],
+  [[" xen ", " hvm domu "], "xen"],
+  [[" bochs"], "bochs"],
+  [[" bhyve"], "bhyve"],
+  [[" virtualmac"], "apple"],
+  [[" microsoft corporation virtual machine "], "hyperv"],
+  [[" amazon ec2 "], "amazon"],
+  [[" google compute engine "], "google"],
+  [[" digitalocean"], "digitalocean"],
+  [[" openstack"], "openstack"],
+  [[" goldfish ", " ranchu ", " sdk gphone"], "android_emulator"],
+];
+
+export function vmClassify(vendor: string, product: string, hypervisor: boolean): string {
+  const text = ` ${`${vendor ?? ""} ${product ?? ""}`.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim().replace(/ +/g, " ")} `;
+  for (const [needles, name] of VM_PATTERNS) if (needles.some((n) => text.includes(n))) return name;
+  return hypervisor ? "other" : "";
+}
+
+const readText = (path: string) => { try { return readFileSync(path, "utf8").trim(); } catch { return ""; } };
+
+function vmInputs(): [string, string, boolean] {
+  const os = osPlatform();
+  if (os === "darwin") {
+    const sysctl = (name: string) => { try { return (spawnSync("/usr/sbin/sysctl", ["-n", name], { timeout: 5000, encoding: "utf8" }).stdout ?? "").trim(); } catch { return ""; } };
+    return ["", sysctl("hw.model"), sysctl("kern.hv_vmm_present") === "1"];
+  }
+  if (os === "win32") {
+    const r = spawnSync("reg.exe", ["query", "HKLM\\HARDWARE\\DESCRIPTION\\System\\BIOS"], { timeout: 10000, encoding: "utf8", windowsHide: true });
+    const value = (name: string) => new RegExp(`^\\s*${name}\\s+REG_SZ\\s+(.*)$`, "m").exec(r.stdout ?? "")?.[1]?.trim() ?? "";
+    return [value("SystemManufacturer"), value("SystemProductName"), false];
+  }
+  const dmi = "/sys/class/dmi/id/";
+  const vendor = [readText(`${dmi}sys_vendor`), readText(`${dmi}board_vendor`), readText("/sys/hypervisor/type")].filter(Boolean).join(" ");
+  const flags = readText("/proc/cpuinfo").split("\n").find((l) => l.startsWith("flags")) ?? "";
+  return [vendor, readText(`${dmi}product_name`), ` ${flags} `.includes(" hypervisor ")];
+}
+
+let vmMemo: string | null | undefined;
+
+export function vmReport(): string | null {
+  if (vmMemo === undefined) {
+    try { const [vendor, product, hypervisor] = vmInputs(); vmMemo = vmClassify(vendor, product, hypervisor) || null; }
+    catch { vmMemo = null; }
+  }
+  return vmMemo;
 }
 
 /** Opens protected content: ChaCha20-Poly1305 with the copy's secret, bound to its instance ID. */
@@ -516,6 +570,7 @@ export class Purple {
     else body.instance_id = s.instance_id ?? "";
     if (kind !== "deactivate") body.device_secret = this.deviceSecret(s);
     if (kind !== "deactivate" && this.options.integrityCheck !== false) { const r = integrityReport(); if (r) body.integrity = r; }
+    if (kind !== "deactivate" && this.options.vmCheck !== false) { const vm = vmReport(); if (vm) body.vm = vm; }
     Object.assign(body, extra);
     try { return { ...(await this.post(`/v1/licenses/${kind}`, body)) }; }
     catch { return { unreachable: true }; }
@@ -590,13 +645,16 @@ export class Purple {
     const s = this.load();
     if (s.license_key) return this.check();
     let r: { status: number; json: Record<string, unknown> };
-    try { r = await this.post("/v1/trials/start", { product_id: this.options.productId, fingerprint: this.deviceId(), instance_name: this.options.deviceName, app_version: this.options.appVersion }); }
+    const trialBody: Record<string, string> = { product_id: this.options.productId, fingerprint: this.deviceId(), instance_name: this.options.deviceName, app_version: this.options.appVersion };
+    const vm = this.options.vmCheck !== false ? vmReport() : null;
+    if (vm) trialBody.vm = vm;
+    try { r = await this.post("/v1/trials/start", trialBody); }
     catch { return s.trial ? this.status() : { valid: false, reason: "server", message: "Couldn't reach the license server. Check your internet connection and try again.", offline: true, license: null, validUntil: null, licenseKey: null, registrationUrl: null }; }
     const block = r.json.purple as { payload?: string; signature?: string } | undefined;
     const message = (r.json.error as string | null) ?? null;
     if (!block?.payload || !block.signature) {
       if (r.status >= 500 && s.trial) return this.status();
-      return { valid: false, reason: "server", message, offline: false, license: null, validUntil: null, licenseKey: null, registrationUrl: null };
+      return { valid: false, reason: reasonFor(r.json.error_code, "server"), message, offline: false, license: null, validUntil: null, licenseKey: null, registrationUrl: null };
     }
     const lic = decodePayload(block.payload);
     const t: Saved = { ...s, trial: true, license_key: null, instance_id: lic?.instance_id ?? null, payload: block.payload, signature: block.signature };

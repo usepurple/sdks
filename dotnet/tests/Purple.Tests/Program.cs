@@ -62,6 +62,12 @@ Check(!Ed25519.Verify(H("3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f
     Check(!r.Ok && r.ErrorCode == "unreachable", "usage offline");
 }
 
+foreach (var c in v.GetProperty("vm").GetProperty("cases").EnumerateArray())
+{
+    var got = PurpleClient.VmClassify(S(c, "vendor"), S(c, "product"), c.GetProperty("hypervisor").GetBoolean());
+    Check(got == S(c, "vm"), "vm " + S(c, "vendor") + " " + S(c, "product") + " gave " + got);
+}
+
 // Offline decisions
 {
     var store = new MemoryStore();

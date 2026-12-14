@@ -54,6 +54,7 @@ int main(int argc, char **argv) {
         CHECK(!c.ok() && c.error().find("public signing key") != std::string::npos, "keys required: " + c.error());
         auto s = c.check();
         CHECK(!s.valid && s.reason == purple::Reason::Server && s.message == c.error(), "broken client answers");
+        CHECK(purple::reason_name(purple::Reason::VmLimit) == "vm_limit" && purple::reason_name(purple::Reason::Tampered) == "tampered", "vm_limit and tampered reason names");
         CHECK(!c.deactivate() && !c.check_for_updates().ok, "broken client calls");
     }
 

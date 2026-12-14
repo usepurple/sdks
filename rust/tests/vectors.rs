@@ -3,7 +3,7 @@
 use serde_json::Value;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use usepurple::{device_id_for, verify_signature, Config, MemoryStore, Purple, Reason, Store};
+use usepurple::{device_id_for, verify_signature, vm_classify, Config, MemoryStore, Purple, Reason, Store};
 
 fn vectors() -> Value {
     serde_json::from_str(&std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../testdata/vectors.json")).unwrap()).unwrap()
@@ -73,6 +73,16 @@ fn features_vector() {
     for c in &has { assert!(p.has_feature(c)); }
     for c in f["has_not"].as_array().unwrap() { assert!(!p.has_feature(c.as_str().unwrap())); }
     assert!(!mk("prod_other").has_feature(&has[0]));
+}
+
+#[test]
+fn vm_vector() {
+    let v = vectors();
+    for c in v["vm"]["cases"].as_array().unwrap() {
+        let got = vm_classify(c["vendor"].as_str().unwrap(), c["product"].as_str().unwrap(), c["hypervisor"].as_bool().unwrap());
+        assert_eq!(got, c["vm"].as_str().unwrap(), "{c}");
+    }
+    assert_eq!(Reason::VmLimit.as_str(), "vm_limit");
 }
 
 #[test]

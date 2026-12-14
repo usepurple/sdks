@@ -29,6 +29,9 @@ jobs:
           check rust/Cargo.toml "$(sed -n 's/^version = "\(.*\)"/\1/p' rust/Cargo.toml | head -1)"
           check dotnet/src/Purple/Purple.csproj "$(sed -n 's/.*<Version>\(.*\)<\/Version>.*/\1/p' dotnet/src/Purple/Purple.csproj)"
           check unreal/Purple/Purple.uplugin "$(jq -r .VersionName unreal/Purple/Purple.uplugin)"
+          check java/build.gradle.kts "$(sed -n 's/^version = "\(.*\)"/\1/p' java/build.gradle.kts)"
+          check android/build.gradle.kts "$(sed -n 's/^version = "\(.*\)"/\1/p' android/build.gradle.kts)"
+          check go/purple.go "$(sed -n 's/^const Version = "\(.*\)"/\1/p' go/purple.go)"
           exit $fail
 
   github:
@@ -56,6 +59,9 @@ jobs:
               "- Node: npm install @usepurple/sdk@$VERSION" \
               "- Rust: cargo add usepurple@$VERSION" \
               "- Python: pip install usepurple==$VERSION" \
+              "- Java and Kotlin: dev.usepurple:purple:$VERSION" \
+              "- Android: dev.usepurple:purple-android:$VERSION" \
+              "- Go: go get github.com/usepurple/sdks/go@v$VERSION" \
               "- Unity: Package Manager, https://github.com/usepurple/sdks.git?path=unity#$VERSION" \
               "- Unreal Engine: unzip $zip_name into your project's Plugins folder" \
               "- C and C++: the source below, or CMake find_package(purple)" \
@@ -159,3 +165,58 @@ jobs:
         with:
           user: ${{ secrets.NUGET_USER }}
       - run: dotnet nuget push "$RUNNER_TEMP/nupkg/*.nupkg" --api-key "${{ steps.login.outputs.NUGET_API_KEY }}" --source https://api.nuget.org/v3/index.json --skip-duplicate
+
+  go:
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with: { go-version: stable }
+      - working-directory: go
+        run: go test ./...
+      - name: Tag the Go module
+        env:
+          VERSION: ${{ github.ref_name }}
+        run: |
+          tag="go/v$VERSION"
+          if git ls-remote --exit-code --tags origin "refs/tags/$tag" > /dev/null; then echo "Already tagged."; exit 0; fi
+          git tag "$tag" "$GITHUB_SHA"
+          git push origin "refs/tags/$tag"
+
+  maven:
+    needs: verify
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with: { distribution: temurin, java-version: "17" }
+      - uses: gradle/actions/setup-gradle@v5
+        with: { gradle-version: "8.14.3" }
+      - name: Publish dev.usepurple:purple and dev.usepurple:purple-android to Maven Central
+        env:
+          VERSION: ${{ github.ref_name }}
+          MAVEN_CENTRAL_USER: ${{ secrets.MAVEN_CENTRAL_USER }}
+          MAVEN_CENTRAL_PASSWORD: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
+          SIGNING_KEY: ${{ secrets.MAVEN_SIGNING_KEY }}
+          SIGNING_PASSWORD: ${{ secrets.MAVEN_SIGNING_PASSWORD }}
+        run: |
+          if [ -z "$MAVEN_CENTRAL_USER" ] || [ -z "$SIGNING_KEY" ]; then echo "Maven Central isn't set up yet, so Java and Android were not published."; exit 0; fi
+          (cd java && gradle --no-daemon check publishAllPublicationsToReleaseRepository)
+          (cd android && gradle --no-daemon assembleRelease publishAllPublicationsToReleaseRepository)
+          token=$(printf '%s:%s' "$MAVEN_CENTRAL_USER" "$MAVEN_CENTRAL_PASSWORD" | base64 -w0)
+          for pkg in java:purple android:purple-android; do
+            dir=${pkg%%:*}; artifact=${pkg#*:}
+            code=$(curl -s -o /dev/null -w '%{http_code}' "https://repo1.maven.org/maven2/dev/usepurple/$artifact/$VERSION/$artifact-$VERSION.pom")
+            if [ "$code" = 200 ]; then echo "$artifact $VERSION is already on Maven Central."; continue; fi
+            (cd "$dir/build/release" && zip -qr "$RUNNER_TEMP/$artifact.zip" dev -x '*maven-metadata*')
+            curl -sS --fail-with-body -H "Authorization: Bearer $token" \
+              -F "bundle=@$RUNNER_TEMP/$artifact.zip" \
+              "https://central.sonatype.com/api/v1/publisher/upload?name=$artifact-$VERSION&publishingType=AUTOMATIC"
+            echo
+          done

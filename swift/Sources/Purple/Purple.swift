@@ -18,7 +18,7 @@ public enum LicenseReason: String, Sendable {
     case noLicense = "no_license", notActivated = "not_activated", expired, disabled, wrongProduct = "wrong_product",
          wrongDevice = "wrong_device", offlineTooLong = "offline_too_long", clockChanged = "clock_changed",
          badSignature = "bad_signature", server, noSeats = "no_seats", wrongVersion = "wrong_version",
-         noLaunches = "no_launches", activationLimit = "activation_limit", tampered
+         noLaunches = "no_launches", activationLimit = "activation_limit", tampered, vmLimit = "vm_limit"
 
     /// The reason for a refusal purple explained with a stable error code.
     static func from(code: String?, fallback: LicenseReason) -> LicenseReason {
@@ -26,7 +26,7 @@ public enum LicenseReason: String, Sendable {
         switch code {
         case "key_not_found": return .noLicense
         case "instance_not_found": return .notActivated
-        case "disabled", "expired", "wrong_version", "no_launches", "activation_limit", "no_seats", "tampered": return LicenseReason(rawValue: code) ?? fallback
+        case "disabled", "expired", "wrong_version", "no_launches", "activation_limit", "no_seats", "tampered", "vm_limit": return LicenseReason(rawValue: code) ?? fallback
         default: return fallback
         }
     }
@@ -219,6 +219,7 @@ public final class Purple: @unchecked Sendable {
     private let machineId: String?
     private let readsManagedKey: Bool
     private let integrityCheck: Bool
+    private let vmCheck: Bool
     private let bundleId: String?
     private let lock = NSRecursiveLock()  // recursive: status() and judge() read deviceId, which locks too
     /// Runs `body` holding the lock. A plain function, so async methods can use it (NSLock can't be taken directly there).
@@ -243,7 +244,7 @@ public final class Purple: @unchecked Sendable {
                 apiBase: URL = URL(string: "https://api.usepurple.dev")!, deviceName: String? = nil,
                 store: PurpleStore? = nil, timeout: TimeInterval = 10, session: URLSession? = nil,
                 now: @escaping () -> Date = Date.init, machineId: String? = nil,
-                managedKey: Bool = true, bundleId: String? = nil, proxy: PurpleProxy = .system, integrityCheck: Bool = true) throws {
+                managedKey: Bool = true, bundleId: String? = nil, proxy: PurpleProxy = .system, integrityCheck: Bool = true, vmCheck: Bool = true) throws {
         guard !productId.isEmpty else { throw PurpleError.misconfigured("purple: productId is required.") }
         guard !publicKeys.isEmpty else { throw PurpleError.misconfigured("purple: add your public signing key (Settings, Developers) to publicKeys.") }
         guard !appVersion.isEmpty else { throw PurpleError.misconfigured("purple: appVersion is required.") }
@@ -274,6 +275,7 @@ public final class Purple: @unchecked Sendable {
         self.machineId = machineId
         self.readsManagedKey = managedKey
         self.integrityCheck = integrityCheck
+        self.vmCheck = vmCheck
         self.bundleId = bundleId
     }
 
@@ -344,7 +346,7 @@ public final class Purple: @unchecked Sendable {
         return Data(base64Encoded: t)
     }
 
-    static let keptRefusals: Set<String> = ["disabled", "expired", "wrong_version", "no_launches", "tampered"]
+    static let keptRefusals: Set<String> = ["disabled", "expired", "wrong_version", "no_launches", "tampered", "vm_limit"]
 
     /// True if `signature` (base64url) is a valid Ed25519 signature of `payload` by one of `publicKeys` (base64).
     public static func verifySignature(payload: String, signature: String, publicKeys: [String]) -> Bool {
@@ -476,6 +478,53 @@ public final class Purple: @unchecked Sendable {
     /// {"os","signed","signer","sha256"}: whether the signature is intact (strict, resources included), and the Team ID.
     public static func integrityReport() -> String? { integrityMemo }
 
+    private static let vmPatterns: [(String, [String])] = [
+        ("vmware", [" vmware"]),
+        ("virtualbox", [" virtualbox", " innotek"]),
+        ("parallels", [" parallels"]),
+        ("qemu", [" qemu"]),
+        ("kvm", [" kvm "]),
+        ("xen", [" xen ", " hvm domu "]),
+        ("bochs", [" bochs"]),
+        ("bhyve", [" bhyve"]),
+        ("apple", [" virtualmac"]),
+        ("hyperv", [" microsoft corporation virtual machine "]),
+        ("amazon", [" amazon ec2 "]),
+        ("google", [" google compute engine "]),
+        ("digitalocean", [" digitalocean"]),
+        ("openstack", [" openstack"]),
+        ("android_emulator", [" goldfish ", " ranchu ", " sdk gphone"]),
+    ]
+
+    public static func vmClassify(vendor: String, product: String, hypervisor: Bool) -> String {
+        let lower = "\(vendor) \(product)".lowercased()
+        let cleaned = String(lower.map { $0.isASCII && ($0.isLetter || $0.isNumber) ? $0 : Character(" ") })
+        let text = " " + cleaned.split(separator: " ").joined(separator: " ") + " "
+        for (name, needles) in vmPatterns where needles.contains(where: { text.contains($0) }) { return name }
+        return hypervisor ? "other" : ""
+    }
+
+    private static func sysctlString(_ name: String) -> String {
+        var size = 0
+        guard sysctlbyname(name, nil, &size, nil, 0) == 0, size > 0 else { return "" }
+        var buf = [CChar](repeating: 0, count: size)
+        guard sysctlbyname(name, &buf, &size, nil, 0) == 0 else { return "" }
+        return String(cString: buf)
+    }
+
+    private static func sysctlInt(_ name: String) -> Int32 {
+        var value: Int32 = 0
+        var size = MemoryLayout<Int32>.size
+        return sysctlbyname(name, &value, &size, nil, 0) == 0 ? value : 0
+    }
+
+    private static let vmMemo: String? = {
+        let name = vmClassify(vendor: "", product: sysctlString("hw.model"), hypervisor: sysctlInt("kern.hv_vmm_present") == 1)
+        return name.isEmpty ? nil : name
+    }()
+
+    public static func vmReport() -> String? { vmMemo }
+
     /// This copy's secret, made once and kept with the saved state.
     private func deviceSecret() -> String {
         lock.lock(); defer { lock.unlock() }
@@ -585,7 +634,9 @@ public final class Purple: @unchecked Sendable {
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue("application/json", forHTTPHeaderField: "Accept")
-        req.httpBody = try? JSONSerialization.data(withJSONObject: ["product_id": productId, "fingerprint": deviceId, "instance_name": deviceName, "app_version": appVersion])
+        var trialBody: [String: String] = ["product_id": productId, "fingerprint": deviceId, "instance_name": deviceName, "app_version": appVersion]
+        if vmCheck, let vm = Purple.vmReport() { trialBody["vm"] = vm }
+        req.httpBody = try? JSONSerialization.data(withJSONObject: trialBody)
         var status = 0
         var j: [String: Any] = [:]
         if let reply = try? await session.data(for: req), let http = reply.1 as? HTTPURLResponse, let json = (try? JSONSerialization.jsonObject(with: reply.0)) as? [String: Any] {
@@ -595,7 +646,7 @@ public final class Purple: @unchecked Sendable {
         let msg = j["error"] as? String
         guard let payload = block?["payload"] as? String, let sig = block?["signature"] as? String else {
             if s.trial && s.payload != nil && (status == 0 || status >= 500) { return self.status() }
-            return LicenseState(valid: false, reason: .server, message: status == 0 ? Purple.unreachable : msg, offline: status == 0, license: nil, licenseKey: nil, registrationURL: nil)
+            return LicenseState(valid: false, reason: LicenseReason.from(code: j["error_code"] as? String, fallback: .server), message: status == 0 ? Purple.unreachable : msg, offline: status == 0, license: nil, licenseKey: nil, registrationURL: nil)
         }
         return locked {
             var t = Saved(licenseKey: nil, instanceId: Purple.decode(payload)?.instanceId, payload: payload, signature: sig, latestSeen: s.latestSeen, beta: s.beta, betaAllowed: s.betaAllowed, trial: true)
@@ -611,6 +662,7 @@ public final class Purple: @unchecked Sendable {
         if kind == "activate" { body["instance_name"] = deviceName; body["fingerprint"] = deviceId } else { body["instance_id"] = s.instanceId ?? "" }
         if kind != "deactivate" { body["device_secret"] = deviceSecret() }
         if kind != "deactivate", integrityCheck, let rep = Purple.integrityReport() { body["integrity"] = rep }
+        if kind != "deactivate", vmCheck, let vm = Purple.vmReport() { body["vm"] = vm }
         body.merge(extra) { _, new in new }
         var req = URLRequest(url: apiBase.appendingPathComponent("v1/licenses/\(kind)"))
         req.httpMethod = "POST"

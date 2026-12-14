@@ -13,7 +13,7 @@ using System.Threading.Tasks;
 namespace UsePurple
 {
     /// <summary>Why a license isn't valid. The same reasons as every purple SDK.</summary>
-    public enum LicenseReason { None, NoLicense, NotActivated, Expired, Disabled, WrongProduct, WrongDevice, OfflineTooLong, ClockChanged, BadSignature, Server, NoSeats, WrongVersion, NoLaunches, ActivationLimit, Tampered }
+    public enum LicenseReason { None, NoLicense, NotActivated, Expired, Disabled, WrongProduct, WrongDevice, OfflineTooLong, ClockChanged, BadSignature, Server, NoSeats, WrongVersion, NoLaunches, ActivationLimit, Tampered, VmLimit }
 
     public sealed class Usage
     {
@@ -202,6 +202,7 @@ namespace UsePurple
         public bool ManagedKey { get; set; } = true;
         /// <summary>Tamper checks: send whether this app's code signature is intact, and who signed it, with each activation and check. Default true.</summary>
         public bool IntegrityCheck { get; set; } = true;
+        public bool VmCheck { get; set; } = true;
         /// <summary>Windows: IT sets the key at HKLM\SOFTWARE\Policies\&lt;Vendor&gt;\&lt;AppName&gt;, value LicenseKey.</summary>
         public string? Vendor { get; set; }
         public string? AppName { get; set; }
@@ -265,6 +266,95 @@ namespace UsePurple
 
         static string? integrityMemo;
         static bool integrityDone;
+
+        static readonly (string Name, string[] Needles)[] VmPatterns =
+        {
+            ("vmware", new[] { " vmware" }),
+            ("virtualbox", new[] { " virtualbox", " innotek" }),
+            ("parallels", new[] { " parallels" }),
+            ("qemu", new[] { " qemu" }),
+            ("kvm", new[] { " kvm " }),
+            ("xen", new[] { " xen ", " hvm domu " }),
+            ("bochs", new[] { " bochs" }),
+            ("bhyve", new[] { " bhyve" }),
+            ("apple", new[] { " virtualmac" }),
+            ("hyperv", new[] { " microsoft corporation virtual machine " }),
+            ("amazon", new[] { " amazon ec2 " }),
+            ("google", new[] { " google compute engine " }),
+            ("digitalocean", new[] { " digitalocean" }),
+            ("openstack", new[] { " openstack" }),
+            ("android_emulator", new[] { " goldfish ", " ranchu ", " sdk gphone" }),
+        };
+
+        public static string VmClassify(string? vendor, string? product, bool hypervisor)
+        {
+            var lower = ((vendor ?? "") + " " + (product ?? "")).ToLowerInvariant();
+            var sb = new StringBuilder(" ");
+            var space = true;
+            foreach (var c in lower)
+            {
+                if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) { sb.Append(c); space = false; }
+                else if (!space) { sb.Append(' '); space = true; }
+            }
+            if (!space) sb.Append(' ');
+            var text = sb.ToString();
+            foreach (var p in VmPatterns)
+                foreach (var n in p.Needles)
+                    if (text.Contains(n)) return p.Name;
+            return hypervisor ? "other" : "";
+        }
+
+        static string ReadTrimmed(string path)
+        {
+            try { return File.ReadAllText(path).Trim(); } catch { return ""; }
+        }
+
+        static string? vmMemo;
+        static bool vmDone;
+
+        public static string? VmReport()
+        {
+            if (vmDone) return vmMemo;
+            string vendor = "", product = "";
+            var hypervisor = false;
+            try
+            {
+                if (RuntimeInformation.IsOSPlatform(OSPlatform.OSX))
+                {
+                    product = Run("/usr/sbin/sysctl", "-n hw.model").Trim();
+                    hypervisor = Run("/usr/sbin/sysctl", "-n kern.hv_vmm_present").Trim() == "1";
+                }
+                else if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
+                {
+                    const string key = "HKLM\\HARDWARE\\DESCRIPTION\\System\\BIOS";
+                    vendor = (RegValue(key, "SystemManufacturer") ?? "").Trim();
+                    product = (RegValue(key, "SystemProductName") ?? "").Trim();
+                }
+                else
+                {
+                    const string dmi = "/sys/class/dmi/id/";
+                    var parts = new List<string>();
+                    foreach (var f in new[] { dmi + "sys_vendor", dmi + "board_vendor", "/sys/hypervisor/type" })
+                    {
+                        var t = ReadTrimmed(f);
+                        if (t.Length > 0) parts.Add(t);
+                    }
+                    vendor = string.Join(" ", parts);
+                    product = ReadTrimmed(dmi + "product_name");
+                    foreach (var line in ReadTrimmed("/proc/cpuinfo").Split('\n'))
+                    {
+                        if (!line.StartsWith("flags", StringComparison.Ordinal)) continue;
+                        hypervisor = (" " + line + " ").Contains(" hypervisor ");
+                        break;
+                    }
+                }
+            }
+            catch { vendor = ""; product = ""; hypervisor = false; }
+            var name = VmClassify(vendor, product, hypervisor);
+            vmMemo = name.Length == 0 ? null : name;
+            vmDone = true;
+            return vmMemo;
+        }
 
         static string RunTool(string file, string args)
         {
@@ -425,7 +515,7 @@ namespace UsePurple
             catch { return null; }
         }
 
-        static readonly string[] KeptRefusals = { "disabled", "expired", "wrong_version", "no_launches", "tampered" };
+        static readonly string[] KeptRefusals = { "disabled", "expired", "wrong_version", "no_launches", "tampered", "vm_limit" };
 
         /// <summary>True if <paramref name="signature"/> (base64url) is a valid Ed25519 signature of <paramref name="payload"/> by one of <paramref name="publicKeys"/>.</summary>
         public static bool VerifySignature(string payload, string signature, IEnumerable<string> publicKeys)
@@ -576,6 +666,7 @@ namespace UsePurple
             "activation_limit" => LicenseReason.ActivationLimit,
             "no_seats" => LicenseReason.NoSeats,
             "tampered" => LicenseReason.Tampered,
+            "vm_limit" => LicenseReason.VmLimit,
             _ => fallback,
         };
 
@@ -661,14 +752,16 @@ namespace UsePurple
             sb.Append("\"product_id\":").Append(Json.Quote(o.ProductId));
             sb.Append(",\"fingerprint\":").Append(Json.Quote(DeviceId));
             sb.Append(",\"instance_name\":").Append(Json.Quote(o.DeviceName ?? Environment.MachineName));
-            sb.Append(",\"app_version\":").Append(Json.Quote(o.AppVersion)).Append('}');
+            sb.Append(",\"app_version\":").Append(Json.Quote(o.AppVersion));
+            if (o.VmCheck && VmReport() is string vm) sb.Append(",\"vm\":").Append(Json.Quote(vm));
+            sb.Append('}');
             var (status, j) = await PostJson("/v1/trials/start", sb.ToString(), ct).ConfigureAwait(false);
             var block = Json.Obj(j, "purple");
             string? payload = Json.Str(block, "payload"), sig = Json.Str(block, "signature"), msg = Json.Str(j, "error");
             if (payload == null || sig == null)
             {
                 if (s.Trial && s.Payload != null && (status == 0 || status >= 500)) return Status();
-                return new LicenseState { Valid = false, Reason = LicenseReason.Server, Offline = status == 0, Message = status == 0 ? Unreachable : msg };
+                return new LicenseState { Valid = false, Reason = ReasonFor(Json.Str(j, "error_code"), LicenseReason.Server), Offline = status == 0, Message = status == 0 ? Unreachable : msg };
             }
             lock (gate)
             {
@@ -709,6 +802,7 @@ namespace UsePurple
             else sb.Append(",\"instance_id\":").Append(Json.Quote(s.InstanceId ?? ""));
             if (kind != "deactivate") sb.Append(",\"device_secret\":").Append(Json.Quote(DeviceSecret()));
             if (kind != "deactivate" && o.IntegrityCheck && IntegrityReport() is string rep) sb.Append(",\"integrity\":").Append(Json.Quote(rep));
+            if (kind != "deactivate" && o.VmCheck && VmReport() is string vm) sb.Append(",\"vm\":").Append(Json.Quote(vm));
             if (kind == "use") sb.Append(",\"amount\":").Append(Json.Quote(amount.ToString(CultureInfo.InvariantCulture)));
             sb.Append('}');
             try

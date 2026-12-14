@@ -12,6 +12,10 @@ has and codes it doesn't (matching is exact, so a different case doesn't count).
 The `usage` vector holds a signed reply for a usage-based key (100 units a month, 40 used), signed by its own test key.
 SDKs read the counts from it offline.
 
+The `vm` vector lists what computers report about themselves (vendor, model and whether the processor says it runs
+under a hypervisor) with the virtual machine name every SDK has to give for each, or an empty string for a physical
+computer.
+
 ## Live tests
 
 Each SDK also has live tests that activate, check and deactivate real keys. They run when `PURPLE_FIXTURE` names a JSON

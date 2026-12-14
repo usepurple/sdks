@@ -62,6 +62,7 @@ pub enum Reason {
     NoLaunches,
     /// This copy of the app was modified (its code signature is broken or someone else signed it).
     Tampered,
+    VmLimit,
     ActivationLimit,
     Server,
 }
@@ -84,6 +85,7 @@ impl Reason {
             Reason::NoLaunches => "no_launches",
             Reason::ActivationLimit => "activation_limit",
             Reason::Tampered => "tampered",
+            Reason::VmLimit => "vm_limit",
             Reason::Server => "server",
         }
     }
@@ -99,6 +101,7 @@ impl Reason {
             Some("no_launches") => Reason::NoLaunches,
             Some("activation_limit") => Reason::ActivationLimit,
             Some("tampered") => Reason::Tampered,
+            Some("vm_limit") => Reason::VmLimit,
             Some("no_seats") => Reason::NoSeats,
             _ => fallback,
         }
@@ -180,7 +183,7 @@ pub struct License {
     pub raw: Value,
 }
 
-const KEPT_REFUSALS: [&str; 5] = ["disabled", "expired", "wrong_version", "no_launches", "tampered"];
+const KEPT_REFUSALS: [&str; 6] = ["disabled", "expired", "wrong_version", "no_launches", "tampered", "vm_limit"];
 
 fn null_as_default<'de, D, T>(d: D) -> Result<T, D::Error>
 where
@@ -424,6 +427,7 @@ pub struct Config {
     pub managed_key: bool,
     /// Tamper checks: send this app's code-signature report with each activation and check. Default true.
     pub integrity_check: bool,
+    pub vm_check: bool,
     /// Mac: the app's bundle ID, whose managed preferences (a configuration profile) can set LicenseKey.
     pub bundle_id: Option<String>,
     /// Windows: HKLM\SOFTWARE\Policies\<vendor>\<app_name>, whose LicenseKey value IT can set.
@@ -462,6 +466,7 @@ impl Config {
             clock: None,
             managed_key: true,
             integrity_check: true,
+            vm_check: true,
             bundle_id: None,
             vendor: None,
             app_name: None,
@@ -477,6 +482,7 @@ impl Config {
     pub fn managed_key(mut self, on: bool) -> Self { self.managed_key = on; self }
     /// Tamper checks (on by default): send whether this app's code signature is intact, and who signed it.
     pub fn integrity_check(mut self, on: bool) -> Self { self.integrity_check = on; self }
+    pub fn vm_check(mut self, on: bool) -> Self { self.vm_check = on; self }
     pub fn proxy(mut self, proxy: Proxy) -> Self { self.proxy = proxy; self }
     pub fn api_base(mut self, url: impl Into<String>) -> Self { self.api_base = url.into(); self }
     pub fn device_name(mut self, name: impl Into<String>) -> Self { self.device_name = name.into(); self }
@@ -579,6 +585,59 @@ pub fn integrity_report() -> Option<String> {
         let sha256 = fs::read(&exe).ok().map(|b| Sha256::digest(&b).iter().map(|x| format!("{x:02x}")).collect::<String>());
         let os = if cfg!(target_os = "macos") { "darwin" } else if cfg!(windows) { "win32" } else { "linux" };
         Some(json!({ "v": 1, "os": os, "signed": signed, "signer": signer, "sha256": sha256 }).to_string())
+    }).clone()
+}
+
+const VM_PATTERNS: [(&[&str], &str); 15] = [
+    (&[" vmware"], "vmware"),
+    (&[" virtualbox", " innotek"], "virtualbox"),
+    (&[" parallels"], "parallels"),
+    (&[" qemu"], "qemu"),
+    (&[" kvm "], "kvm"),
+    (&[" xen ", " hvm domu "], "xen"),
+    (&[" bochs"], "bochs"),
+    (&[" bhyve"], "bhyve"),
+    (&[" virtualmac"], "apple"),
+    (&[" microsoft corporation virtual machine "], "hyperv"),
+    (&[" amazon ec2 "], "amazon"),
+    (&[" google compute engine "], "google"),
+    (&[" digitalocean"], "digitalocean"),
+    (&[" openstack"], "openstack"),
+    (&[" goldfish ", " ranchu ", " sdk gphone"], "android_emulator"),
+];
+
+pub fn vm_classify(vendor: &str, product: &str, hypervisor: bool) -> String {
+    let cleaned: String = format!("{vendor} {product}").to_lowercase().chars().map(|c| if c.is_ascii_lowercase() || c.is_ascii_digit() { c } else { ' ' }).collect();
+    let text = format!(" {} ", cleaned.split_whitespace().collect::<Vec<_>>().join(" "));
+    for (needles, name) in VM_PATTERNS {
+        if needles.iter().any(|n| text.contains(n)) { return name.to_string(); }
+    }
+    if hypervisor { "other".to_string() } else { String::new() }
+}
+
+fn vm_inputs() -> (String, String, bool) {
+    let run = |cmd: &str, args: &[&str]| std::process::Command::new(cmd).args(args).output().ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+    if cfg!(target_os = "macos") {
+        return (String::new(), run("/usr/sbin/sysctl", &["-n", "hw.model"]), run("/usr/sbin/sysctl", &["-n", "kern.hv_vmm_present"]) == "1");
+    }
+    if cfg!(windows) {
+        let out = run("reg.exe", &["query", "HKLM\\HARDWARE\\DESCRIPTION\\System\\BIOS"]);
+        let value = |name: &str| out.lines().map(str::trim).find_map(|l| l.strip_prefix(name)?.trim_start().strip_prefix("REG_SZ").map(|v| v.trim().to_string())).unwrap_or_default();
+        return (value("SystemManufacturer"), value("SystemProductName"), false);
+    }
+    let read = |p: &str| fs::read_to_string(p).map(|t| t.trim().to_string()).unwrap_or_default();
+    let dmi = "/sys/class/dmi/id/";
+    let vendor = [read(&format!("{dmi}sys_vendor")), read(&format!("{dmi}board_vendor")), read("/sys/hypervisor/type")].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" ");
+    let cpu = read("/proc/cpuinfo");
+    let flags = cpu.lines().find(|l| l.starts_with("flags")).unwrap_or("");
+    (vendor, read(&format!("{dmi}product_name")), format!(" {flags} ").contains(" hypervisor "))
+}
+
+pub fn vm_report() -> Option<String> {
+    static MEMO: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    MEMO.get_or_init(|| {
+        let (vendor, product, hypervisor) = vm_inputs();
+        Some(vm_classify(&vendor, &product, hypervisor)).filter(|v| !v.is_empty())
     }).clone()
 }
 
@@ -841,6 +900,7 @@ impl Purple {
             }
             body["device_secret"] = json!(st.device_secret);
             if c.integrity_check { if let Some(r) = integrity_report() { body["integrity"] = json!(r); } }
+            if c.vm_check { if let Some(vm) = vm_report() { body["vm"] = json!(vm); } }
         }
         if let Some(a) = amount { body["amount"] = json!(a.to_string()); }
         self.post(&format!("/v1/licenses/{kind}"), body)
@@ -1086,7 +1146,8 @@ impl Purple {
         let st = self.load();
         if st.license_key.is_some() { drop(_g); return self.check(); }
         let c = &self.inner.cfg;
-        let body = json!({ "product_id": c.product_id, "fingerprint": self.device_id(), "instance_name": c.device_name, "app_version": c.app_version });
+        let mut body = json!({ "product_id": c.product_id, "fingerprint": self.device_id(), "instance_name": c.device_name, "app_version": c.app_version });
+        if c.vm_check { if let Some(vm) = vm_report() { body["vm"] = json!(vm); } }
         let (status, j) = match self.post("/v1/trials/start", body) {
             Reply::Got(code, j) => (code, j),
             Reply::Unreachable => {
@@ -1098,7 +1159,7 @@ impl Purple {
         let message = s(&j, "error");
         let (Some(payload), Some(sig)) = (block.and_then(|b| s(b, "payload")), block.and_then(|b| s(b, "signature"))) else {
             if status >= 500 && st.trial { drop(_g); return self.status(); }
-            return LicenseState::no(Reason::Server, message, false, None);
+            return LicenseState::no(Reason::from_code(j.get("error_code").and_then(Value::as_str), Reason::Server), message, false, None);
         };
         let mut t = Saved { trial: true, license_key: None, instance_id: decode_payload(&payload).and_then(|l| l.instance_id), payload: Some(payload.clone()), signature: Some(sig.clone()), ..st };
         let out = self.judge(&mut t, &payload, &sig, false, message);

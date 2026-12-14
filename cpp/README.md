@@ -110,8 +110,13 @@ else if (u.error_code == "usage_limit") show_out_of_units(u.message);
 auto left = client.usage().left;
 ```
 
-## Tamper checks
+## Tamper and virtual machine checks
 
 Each activation and check also says whether this app's code signature is intact and who signed it, so purple can spot
 patched copies. Set your Apple Team ID and Windows publisher on the product in purple, and choose what happens to a
 modified copy: record it, stop sending it protected content, or refuse it (reason `tampered`). On by default.
+
+Each activation and check also says whether the app is running in a virtual machine (VMware, VirtualBox, Parallels,
+Hyper-V, QEMU and others). In purple, a tier or a single key can allow any number of virtual machines, a set number,
+or none (reason `vm_limit`). Nothing is sent from a physical computer, and WSL 2 counts as a virtual machine.
+On by default; `vm_check = false` turns it off.

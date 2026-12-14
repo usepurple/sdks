@@ -8,7 +8,7 @@ import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Purple, MemoryStore, FileStore, verifySignature, deviceIdFor, decodePayload } from "../dist/index.js";
+import { Purple, MemoryStore, FileStore, verifySignature, deviceIdFor, decodePayload, vmClassify } from "../dist/index.js";
 
 const V = JSON.parse(readFileSync(new URL("../../testdata/vectors.json", import.meta.url), "utf8"));
 const fixPath = new URL("./.fixture.json", import.meta.url);
@@ -52,6 +52,10 @@ test("shared vector: features", () => {
   for (const c of f.has_not) assert.equal(p.hasFeature(c), false);
   assert.equal(mk("prod_other").hasFeature(f.has[0]), false, "no features when the license isn't valid");
 });
+test("shared vector: virtual machines", () => {
+  for (const c of V.vm.cases) assert.equal(vmClassify(c.vendor, c.product, c.hypervisor), c.vm, JSON.stringify(c));
+});
+
 test("shared vector: usage", async () => {
   const u = V.usage;
   assert.equal(verifySignature(u.payload, u.signature, [u.public_key]), true);
@@ -107,7 +111,7 @@ test("only lasting refusals replace the saved reply, and the update check keeps 
     const p = new Purple({ productId: "prod_test", publicKeys: [pub], appVersion: "1.0.0", store, machineId: "abc-123", fetch: fetchFn, now: () => new Date("2026-12-05T00:00:00Z") });
     return { p, store };
   };
-  for (const [code, kept] of [["unavailable", false], ["tampered", true], ["expired", true], ["disabled", true], ["wrong_version", true], ["no_launches", true]]) {
+  for (const [code, kept] of [["unavailable", false], ["tampered", true], ["expired", true], ["disabled", true], ["wrong_version", true], ["no_launches", true], ["vm_limit", true]]) {
     const { p, store } = setup();
     reply = { valid: false, error: "No.", error_code: code, purple: signed({ valid: false, error_code: code, instance_id: null, valid_until: "2026-12-05T00:00:00.000Z" }) };
     const r = await p.check();

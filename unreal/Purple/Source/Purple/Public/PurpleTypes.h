@@ -23,6 +23,7 @@ enum class EPurpleReason : uint8
 	NoLaunches,
 	ActivationLimit,
 	Tampered,
+	VmLimit,
 };
 
 /** The answer to Check, Activate and Start Trial. */

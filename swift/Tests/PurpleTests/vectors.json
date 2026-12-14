@@ -78,5 +78,189 @@
       "sso",
       "EXPORT_PDF"
     ]
+  },
+  "usage": {
+    "public_key": "/aZVotM2OKc7DgnxDydOJuI2iHR7Mr2SeaQaimVX/os=",
+    "payload": "eyJsaWNlbnNlX2lkIjoibGljX3Rlc3QiLCJwcm9kdWN0X2lkIjoicHJvZF90ZXN0IiwidGllcl9pZCI6InRpZXJfdGVzdCIsInRpZXIiOiJTdGFuZGFyZCIsImZlYXR1cmVzIjpbXSwic3RhdHVzIjoiYWN0aXZlIiwidmFsaWQiOnRydWUsImluc3RhbmNlX2lkIjoiaW5zdC0xIiwiZGV2aWNlIjoiYmMxYTA4NzU2YWViMDgyNjE5M2IwMjM4ZDBiZDgxZjk1ZmI2ZjZmNWJmMzkzYzJmOWViYTYzYzRiNjNjMGY0OSIsImFjdGl2YXRpb25fbGltaXQiOjIsImFjdGl2YXRpb25fdXNhZ2UiOjEsInJlZ2lzdGVyZWQiOmZhbHNlLCJyZWdpc3RyYXRpb25fcmVxdWlyZWQiOmZhbHNlLCJleHBpcmVzX2F0IjpudWxsLCJzdWJzY3JpcHRpb25fc3RhdHVzIjpudWxsLCJwYWlkX3Rocm91Z2giOm51bGwsInZlcnNpb25fbWFqb3IiOm51bGwsImtlZXBfdmVyc2lvbnNfcmVsZWFzZWRfYmVmb3JlIjpudWxsLCJsYXVuY2hfbGltaXQiOm51bGwsImxhdW5jaGVzX3VzZWQiOjAsImxhdW5jaGVzX2xlZnQiOm51bGwsImNoZWNrZWRfYXQiOiIyMDI2LTEyLTAxVDEyOjAwOjAwLjAwMFoiLCJ2YWxpZF91bnRpbCI6IjIwMjYtMTItMTVUMTI6MDA6MDAuMDAwWiIsInRlc3RfbW9kZSI6ZmFsc2UsInVzYWdlX2xpbWl0IjoxMDAsInVzYWdlX3VzZWQiOjQwLCJ1c2FnZV9sZWZ0Ijo2MCwidXNhZ2VfcGVyaW9kIjoibW9udGgiLCJ1c2FnZV9yZXNldHNfYXQiOiIyMDI3LTAxLTAxVDAwOjAwOjAwLjAwMFoifQ",
+    "signature": "oTnAOwHj4NziQIwluJQK5b0swr9Fjcamjh3bCc1hncrcd92OOTvQsJQYjFuee2Upip4Idyjjh4jUPoDaHaSlBg",
+    "license": {
+      "license_id": "lic_test",
+      "product_id": "prod_test",
+      "tier_id": "tier_test",
+      "tier": "Standard",
+      "features": [],
+      "status": "active",
+      "valid": true,
+      "instance_id": "inst-1",
+      "device": "bc1a08756aeb0826193b0238d0bd81f95fb6f6f5bf393c2f9eba63c4b63c0f49",
+      "activation_limit": 2,
+      "activation_usage": 1,
+      "registered": false,
+      "registration_required": false,
+      "expires_at": null,
+      "subscription_status": null,
+      "paid_through": null,
+      "version_major": null,
+      "keep_versions_released_before": null,
+      "launch_limit": null,
+      "launches_used": 0,
+      "launches_left": null,
+      "checked_at": "2026-12-01T12:00:00.000Z",
+      "valid_until": "2026-12-15T12:00:00.000Z",
+      "test_mode": false,
+      "usage_limit": 100,
+      "usage_used": 40,
+      "usage_left": 60,
+      "usage_period": "month",
+      "usage_resets_at": "2027-01-01T00:00:00.000Z"
+    },
+    "limit": 100,
+    "used": 40,
+    "left": 60,
+    "period": "month",
+    "resets_at": "2027-01-01T00:00:00.000Z"
+  },
+  "vm": {
+    "note": "classify(vendor, product, hypervisor) gives the virtual machine's name, or an empty string for a physical computer.",
+    "cases": [
+      {
+        "vendor": "VMware, Inc.",
+        "product": "VMware Virtual Platform",
+        "hypervisor": true,
+        "vm": "vmware"
+      },
+      {
+        "vendor": "",
+        "product": "VMware20,1",
+        "hypervisor": true,
+        "vm": "vmware"
+      },
+      {
+        "vendor": "innotek GmbH",
+        "product": "VirtualBox",
+        "hypervisor": true,
+        "vm": "virtualbox"
+      },
+      {
+        "vendor": "Parallels Software International Inc.",
+        "product": "Parallels Virtual Platform",
+        "hypervisor": true,
+        "vm": "parallels"
+      },
+      {
+        "vendor": "",
+        "product": "Parallels-ARM",
+        "hypervisor": true,
+        "vm": "parallels"
+      },
+      {
+        "vendor": "QEMU",
+        "product": "Standard PC (Q35 + ICH9, 2009)",
+        "hypervisor": true,
+        "vm": "qemu"
+      },
+      {
+        "vendor": "Red Hat",
+        "product": "KVM",
+        "hypervisor": true,
+        "vm": "kvm"
+      },
+      {
+        "vendor": "Xen",
+        "product": "HVM domU",
+        "hypervisor": true,
+        "vm": "xen"
+      },
+      {
+        "vendor": "Bochs",
+        "product": "Bochs",
+        "hypervisor": true,
+        "vm": "bochs"
+      },
+      {
+        "vendor": "BHYVE",
+        "product": "BHYVE",
+        "hypervisor": true,
+        "vm": "bhyve"
+      },
+      {
+        "vendor": "",
+        "product": "VirtualMac2,1",
+        "hypervisor": true,
+        "vm": "apple"
+      },
+      {
+        "vendor": "Microsoft Corporation",
+        "product": "Virtual Machine",
+        "hypervisor": false,
+        "vm": "hyperv"
+      },
+      {
+        "vendor": "Amazon EC2",
+        "product": "m5.large",
+        "hypervisor": true,
+        "vm": "amazon"
+      },
+      {
+        "vendor": "Google",
+        "product": "Google Compute Engine",
+        "hypervisor": true,
+        "vm": "google"
+      },
+      {
+        "vendor": "DigitalOcean",
+        "product": "Droplet",
+        "hypervisor": true,
+        "vm": "digitalocean"
+      },
+      {
+        "vendor": "OpenStack Foundation",
+        "product": "OpenStack Nova",
+        "hypervisor": true,
+        "vm": "openstack"
+      },
+      {
+        "vendor": "ranchu",
+        "product": "sdk_gphone64_arm64",
+        "hypervisor": false,
+        "vm": "android_emulator"
+      },
+      {
+        "vendor": "",
+        "product": "",
+        "hypervisor": true,
+        "vm": "other"
+      },
+      {
+        "vendor": "Apple Inc.",
+        "product": "Mac14,3",
+        "hypervisor": false,
+        "vm": ""
+      },
+      {
+        "vendor": "Dell Inc.",
+        "product": "XPS 15 9530",
+        "hypervisor": false,
+        "vm": ""
+      },
+      {
+        "vendor": "Microsoft Corporation",
+        "product": "Surface Laptop 5",
+        "hypervisor": false,
+        "vm": ""
+      },
+      {
+        "vendor": "LENOVO",
+        "product": "KVMX 20XW",
+        "hypervisor": false,
+        "vm": ""
+      },
+      {
+        "vendor": "",
+        "product": "",
+        "hypervisor": false,
+        "vm": ""
+      }
+    ]
   }
 }

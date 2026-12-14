@@ -57,6 +57,15 @@ final class PurpleTests: XCTestCase {
         XCTAssertFalse(try mk("prod_other").hasFeature("export_pdf"))
     }
 
+    func testVmClassify() throws {
+        let cases = (v["vm"] as! [String: Any])["cases"] as! [[String: Any]]
+        XCTAssertFalse(cases.isEmpty)
+        for c in cases {
+            XCTAssertEqual(Purple.vmClassify(vendor: c["vendor"] as! String, product: c["product"] as! String, hypervisor: c["hypervisor"] as! Bool), c["vm"] as! String, "\(c)")
+        }
+        XCTAssertEqual(LicenseReason(rawValue: "vm_limit"), .vmLimit)
+    }
+
     func testUsage() async throws {
         let u = v["usage"] as! [String: Any]
         let store = MemoryStore()

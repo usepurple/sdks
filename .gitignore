@@ -1,5 +1,6 @@
 # Builds
 build*/
+.gradle/
 target/
 dist/
 node_modules/

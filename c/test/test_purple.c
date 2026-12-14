@@ -405,6 +405,26 @@ static void usage_vector(const char *dir) {
     free(text);
 }
 
+static void vm_vector(const char *dir) {
+    char path[1024], *text;
+    pj *v;
+    const pj *f, *cases, *c;
+    snprintf(path, sizeof path, "%s/vectors.json", dir);
+    text = slurp(path);
+    v = pj_parse(text);
+    f = v ? pj_get(v, "vm") : NULL;
+    cases = f ? pj_get(f, "cases") : NULL;
+    CHECK(cases != NULL, "vectors.json has the vm vector");
+    if (cases)
+        for (c = cases->child; c; c = c->next) {
+            const char *got = purple_vm_classify(pj_str(c, "vendor"), pj_str(c, "product"), pj_is_true(c, "hypervisor"));
+            CHECK(!strcmp(got, pj_str(c, "vm")), "vm %s %s gives %s (%s)", pj_str(c, "vendor"), pj_str(c, "product"), pj_str(c, "vm"), got);
+        }
+    CHECK(!strcmp(purple_reason_name(PURPLE_VM_LIMIT), "vm_limit"), "vm_limit reason name");
+    pj_free(v);
+    free(text);
+}
+
 static void protected_vector(const char *dir) {
     char path[1024], out[512], *text, *bad;
     pj *v;
@@ -459,6 +479,7 @@ int main(int argc, char **argv) {
     large_vector(dir);
     features_vector(dir);
     usage_vector(dir);
+    vm_vector(dir);
     managed();
     if (fixture) live(fixture);
     if (getenv("PURPLE_PROTECTED")) protected_live(getenv("PURPLE_PROTECTED"));

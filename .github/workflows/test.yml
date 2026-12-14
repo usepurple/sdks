@@ -109,6 +109,31 @@ jobs:
           dotnet "$CSC" -nologo -langversion:9 -warnaserror- -target:library -out:"$RUNNER_TEMP/purple-unity.dll" \
             $(for f in "$REF"/*.dll; do printf -- '-r:%s ' "$f"; done) Runtime/*.cs Samples~/LicenseCheck/*.cs Tests~/UnityEngineStub.cs
 
+  java:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with: { distribution: temurin, java-version: "17" }
+      - uses: gradle/actions/setup-gradle@v5
+        with: { gradle-version: "8.14.3" }
+      - working-directory: java
+        run: gradle --no-daemon check publishAllPublicationsToReleaseRepository
+      - working-directory: android
+        run: gradle --no-daemon assembleRelease
+
+  go:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with: { go-version: stable }
+      - working-directory: go
+        run: |
+          test -z "$(gofmt -l .)"
+          go vet ./...
+          go test -race ./...
+
   unreal:
     runs-on: ubuntu-latest
     steps:
