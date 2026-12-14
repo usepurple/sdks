@@ -9,6 +9,9 @@ check that `license_json` stays whole JSON when the reply is bigger than its buf
 The `features` vector holds a signed reply whose license unlocks two features, signed by its own test key, with codes it
 has and codes it doesn't (matching is exact, so a different case doesn't count).
 
+The `usage` vector holds a signed reply for a usage-based key (100 units a month, 40 used), signed by its own test key.
+SDKs read the counts from it offline.
+
 ## Live tests
 
 Each SDK also has live tests that activate, check and deactivate real keys. They run when `PURPLE_FIXTURE` names a JSON

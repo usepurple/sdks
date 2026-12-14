@@ -15,6 +15,22 @@ namespace UsePurple
     /// <summary>Why a license isn't valid. The same reasons as every purple SDK.</summary>
     public enum LicenseReason { None, NoLicense, NotActivated, Expired, Disabled, WrongProduct, WrongDevice, OfflineTooLong, ClockChanged, BadSignature, Server, NoSeats, WrongVersion, NoLaunches, ActivationLimit, Tampered }
 
+    public sealed class Usage
+    {
+        public long? Limit { get; internal set; }
+        public long Used { get; internal set; }
+        public long? Left { get; internal set; }
+        public DateTimeOffset? ResetsAt { get; internal set; }
+    }
+
+    public sealed class UsageResult
+    {
+        public bool Ok { get; internal set; }
+        public string? ErrorCode { get; internal set; }
+        public string? Message { get; internal set; }
+        public Usage Usage { get; internal set; } = new Usage();
+    }
+
     /// <summary>What purple signed about a license.</summary>
     public sealed class SignedLicense
     {
@@ -55,6 +71,11 @@ namespace UsePurple
         public string? ErrorCode => Json.Str(Raw, "error_code");
         /// <summary>A free trial (StartTrialAsync), not a bought key. It ends at ExpiresAt.</summary>
         public bool Trial => Json.True(Raw, "trial");
+        public long? UsageLimit => (long?)Json.Num(Raw, "usage_limit");
+        public long UsageUsed => (long)(Json.Num(Raw, "usage_used") ?? 0);
+        public long? UsageLeft => (long?)Json.Num(Raw, "usage_left");
+        public string? UsagePeriod => Json.Str(Raw, "usage_period");
+        public DateTimeOffset? UsageResetsAt => Date(Json.Str(Raw, "usage_resets_at"));
         internal static DateTimeOffset? Date(string? s) => s != null && DateTimeOffset.TryParse(s, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var d) ? d : (DateTimeOffset?)null;
     }
 
@@ -366,6 +387,33 @@ namespace UsePurple
             return false;
         }
 
+        public Usage Usage()
+        {
+            var lic = Status().License;
+            return new Usage { Limit = lic?.UsageLimit, Used = lic?.UsageUsed ?? 0, Left = lic?.UsageLeft, ResetsAt = lic?.UsageResetsAt };
+        }
+
+        public async Task<UsageResult> RecordUsageAsync(long amount = 1, CancellationToken ct = default)
+        {
+            if (amount == 0 || Math.Abs(amount) > 1000000) throw new ArgumentOutOfRangeException(nameof(amount), "amount must be a whole number from 1 to 1,000,000, or from -1 to -1,000,000");
+            var s = Load();
+            if (s.LicenseKey == null || s.InstanceId == null) return new UsageResult { ErrorCode = "not_activated", Usage = Usage() };
+            var (status, j) = await Call("use", s, ct, amount).ConfigureAwait(false);
+            if (status == 0 || status >= 500) return new UsageResult { ErrorCode = "unreachable", Usage = Usage() };
+            var block = Json.Obj(j, "purple");
+            var payload = Json.Str(block, "payload");
+            var sig = Json.Str(block, "signature");
+            if (payload != null && sig != null && VerifySignature(payload, sig, o.PublicKeys))
+            {
+                var lic = Decode(payload);
+                if (lic != null && lic.Valid && lic.InstanceId == s.InstanceId)
+                    lock (gate) { var t = Load(); t.Payload = payload; t.Signature = sig; Save(t); }
+            }
+            var ok = j is Dictionary<string, object?> d && Json.True(d, "used");
+            var code = Json.Str(j, "error_code");
+            return new UsageResult { Ok = ok, ErrorCode = ok ? null : (code ?? "server"), Message = ok ? null : Json.Str(j, "error"), Usage = Usage() };
+        }
+
         static byte[]? FromBase64(string s)
         {
             try
@@ -646,7 +694,7 @@ namespace UsePurple
             catch { return (0, null); }
         }
 
-        async Task<(int status, object? json)> Call(string kind, Saved s, CancellationToken ct)
+        async Task<(int status, object? json)> Call(string kind, Saved s, CancellationToken ct, long amount = 0)
         {
             var sb = new StringBuilder("{");
             sb.Append("\"license_key\":").Append(Json.Quote(s.LicenseKey ?? ""));
@@ -661,6 +709,7 @@ namespace UsePurple
             else sb.Append(",\"instance_id\":").Append(Json.Quote(s.InstanceId ?? ""));
             if (kind != "deactivate") sb.Append(",\"device_secret\":").Append(Json.Quote(DeviceSecret()));
             if (kind != "deactivate" && o.IntegrityCheck && IntegrityReport() is string rep) sb.Append(",\"integrity\":").Append(Json.Quote(rep));
+            if (kind == "use") sb.Append(",\"amount\":").Append(Json.Quote(amount.ToString(CultureInfo.InvariantCulture)));
             sb.Append('}');
             try
             {

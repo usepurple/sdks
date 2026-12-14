@@ -28,7 +28,7 @@ export type Reason = "no_license" | "not_activated" | "expired" | "disabled" | "
 
 /** purple's stable reason for refusing a request. The `message` text is for people and may change; these don't. */
 export type ErrorCode = "invalid_request" | "rate_limited" | "key_not_found" | "instance_not_found" | "disabled" | "expired" | "wrong_version"
-  | "no_launches" | "activation_limit" | "no_seats" | "registration_required" | "unavailable" | "tampered";
+  | "no_launches" | "activation_limit" | "no_seats" | "registration_required" | "unavailable" | "tampered" | "usage_limit";
 
 /** The Reason for a refusal purple explained with an error code. */
 function reasonFor(code: unknown, fallback: Reason): Reason {
@@ -70,6 +70,11 @@ export interface SignedLicense {
   launch_limit: number | null;
   launches_used: number;
   launches_left: number | null;
+  usage_limit?: number | null;
+  usage_used?: number;
+  usage_left?: number | null;
+  usage_period?: "month" | "year" | null;
+  usage_resets_at?: string | null;
   checked_at: string;
   valid_until: string;
   test_mode: boolean;
@@ -104,6 +109,20 @@ export interface LicenseState {
   registrationUrl: string | null;
   /** purple's stable code when it refused this request just now (see ErrorCode). */
   errorCode?: ErrorCode | null;
+}
+
+export interface Usage {
+  limit: number | null;
+  used: number;
+  left: number | null;
+  resetsAt: Date | null;
+}
+
+export interface UsageResult {
+  ok: boolean;
+  errorCode: ErrorCode | "unreachable" | "not_activated" | "server" | null;
+  message: string | null;
+  usage: Usage;
 }
 
 export interface Update {
@@ -434,6 +453,30 @@ export class Purple {
     return this.features().includes(code);
   }
 
+  usage(): Usage {
+    const lic = this.status().license;
+    const n = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : null);
+    const at = typeof lic?.usage_resets_at === "string" ? new Date(lic.usage_resets_at) : null;
+    return { limit: n(lic?.usage_limit), used: n(lic?.usage_used) ?? 0, left: n(lic?.usage_left), resetsAt: at && !Number.isNaN(at.getTime()) ? at : null };
+  }
+
+  async recordUsage(amount = 1): Promise<UsageResult> {
+    if (!Number.isInteger(amount) || amount === 0 || Math.abs(amount) > 1000000) throw new Error("amount must be a whole number from 1 to 1,000,000, or from -1 to -1,000,000");
+    const s = this.load();
+    if (!s.license_key || !s.instance_id) return { ok: false, errorCode: "not_activated", message: null, usage: this.usage() };
+    const r = await this.call("use", s, { amount: String(amount) });
+    if (r.unreachable || (r.status !== undefined && r.status >= 500)) return { ok: false, errorCode: "unreachable", message: null, usage: this.usage() };
+    const j = r.json!;
+    const block = j.purple as { payload?: string; signature?: string } | undefined;
+    if (block?.payload && block.signature && verifySignature(block.payload, block.signature, this.options.publicKeys)) {
+      const lic = decodePayload(block.payload);
+      if (lic?.valid === true && lic.instance_id === s.instance_id) this.save({ ...this.load(), payload: block.payload, signature: block.signature });
+    }
+    const ok = j.used === true;
+    const code = (j.error_code as ErrorCode | undefined) ?? null;
+    return { ok, errorCode: ok ? null : (code ?? "server"), message: ok ? null : ((j.error as string | null) ?? null), usage: this.usage() };
+  }
+
   /** Read the saved reply and decide, without the network. */
   status(): LicenseState {
     const s = this.load();
@@ -466,13 +509,14 @@ export class Purple {
     return out(true, null);
   }
 
-  private async call(kind: "activate" | "validate" | "deactivate", s: Saved): Promise<{ state?: LicenseState; unreachable?: boolean; json?: Record<string, unknown>; status?: number }> {
+  private async call(kind: "activate" | "validate" | "deactivate" | "use", s: Saved, extra: Record<string, string> = {}): Promise<{ state?: LicenseState; unreachable?: boolean; json?: Record<string, unknown>; status?: number }> {
     const body: Record<string, string> = { license_key: s.license_key ?? "", product_id: this.options.productId, app_version: this.options.appVersion };
     if (this.options.appReleasedAt) body.app_released_at = this.options.appReleasedAt;
     if (kind === "activate") { body.instance_name = this.options.deviceName; body.fingerprint = this.deviceId(); }
     else body.instance_id = s.instance_id ?? "";
     if (kind !== "deactivate") body.device_secret = this.deviceSecret(s);
     if (kind !== "deactivate" && this.options.integrityCheck !== false) { const r = integrityReport(); if (r) body.integrity = r; }
+    Object.assign(body, extra);
     try { return { ...(await this.post(`/v1/licenses/${kind}`, body)) }; }
     catch { return { unreachable: true }; }
   }

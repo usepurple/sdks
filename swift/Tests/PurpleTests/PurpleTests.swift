@@ -57,6 +57,24 @@ final class PurpleTests: XCTestCase {
         XCTAssertFalse(try mk("prod_other").hasFeature("export_pdf"))
     }
 
+    func testUsage() async throws {
+        let u = v["usage"] as! [String: Any]
+        let store = MemoryStore()
+        let saved: [String: Any] = ["v": 1, "license_key": "K", "instance_id": "inst-1", "payload": u["payload"] as! String, "signature": u["signature"] as! String,
+                                    "latest_seen": NSNull(), "beta": false, "beta_allowed": NSNull()]
+        store.write(try JSONSerialization.data(withJSONObject: saved))
+        let p = try Purple(productId: "prod_test", publicKeys: [u["public_key"] as! String], appVersion: "1.0.0", apiBase: URL(string: "http://127.0.0.1:9")!,
+                           store: store, now: { Purple.date("2026-12-05T00:00:00Z")! }, machineId: "abc-123")
+        let got = p.usage()
+        XCTAssertEqual(got.limit, u["limit"] as? Int)
+        XCTAssertEqual(got.used, u["used"] as? Int)
+        XCTAssertEqual(got.left, u["left"] as? Int)
+        XCTAssertEqual(got.resetsAt, Purple.date(u["resets_at"] as? String))
+        let r = await p.recordUsage(2)
+        XCTAssertFalse(r.ok)
+        XCTAssertEqual(r.errorCode, "unreachable")
+    }
+
     func testOfflineDecisions() throws {
         let store = MemoryStore()
         let saved: [String: Any] = ["v": 1, "license_key": "K", "instance_id": "inst-1", "payload": sig["payload"]!, "signature": sig["signature"]!,

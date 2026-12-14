@@ -365,6 +365,46 @@ static void features_vector(const char *dir) {
     free(text);
 }
 
+static void usage_vector(const char *dir) {
+    const char *store = "/tmp/purple-c-test-usage.json";
+    char path[1024], err[200], *text;
+    const char *keys[1];
+    pp_buf b = {0};
+    purple_config cfg;
+    purple_t *p;
+    purple_state s;
+    purple_usage u;
+    pj *v;
+    const pj *f;
+    snprintf(path, sizeof path, "%s/vectors.json", dir);
+    text = slurp(path);
+    v = pj_parse(text);
+    f = v ? pj_get(v, "usage") : NULL;
+    CHECK(f != NULL, "vectors.json has the usage vector");
+    if (!f) { pj_free(v); free(text); return; }
+    keys[0] = pj_str(f, "public_key");
+    memset(&cfg, 0, sizeof cfg);
+    cfg.product_id = "prod_test"; cfg.public_keys = keys; cfg.public_key_count = 1; cfg.app_version = "1.0.0";
+    cfg.store_path = store; cfg.machine_id = "abc-123"; cfg.api_base = "http://127.0.0.1:9";
+    pp_buf_adds(&b, "{\"v\":1,\"license_key\":\"K\",\"instance_id\":\"inst-1\",\"payload\":"); pp_buf_json_string(&b, pj_str(f, "payload"));
+    pp_buf_adds(&b, ",\"signature\":"); pp_buf_json_string(&b, pj_str(f, "signature")); pp_buf_adds(&b, ",\"latest_seen\":null,\"beta\":false,\"beta_allowed\":null}");
+    put(store, b.s); pp_buf_free(&b);
+    p = purple_new(&cfg, err, sizeof err);
+    purple_test_set_now(p, pp_parse_time("2026-12-05T00:00:00Z"));
+    s = purple_status(p);
+    u = purple_usage_of(&s);
+    CHECK(u.limit == 100 && u.used == 40 && u.left == 60, "usage counts from the reply (%lld %lld %lld)", u.limit, u.used, u.left);
+    CHECK(!strcmp(u.period, "month") && !strcmp(u.resets_at, "2027-01-01T00:00:00.000Z"), "usage period and reset");
+    u = purple_record_usage(p, 2);
+    CHECK(!u.ok && !strcmp(u.error_code, "unreachable") && u.used == 40, "recording needs purple (%s)", u.error_code);
+    u = purple_record_usage(p, 0);
+    CHECK(!u.ok && !strcmp(u.error_code, "invalid_request"), "a zero amount is refused");
+    purple_free(p);
+    remove(store);
+    pj_free(v);
+    free(text);
+}
+
 static void protected_vector(const char *dir) {
     char path[1024], out[512], *text, *bad;
     pj *v;
@@ -418,6 +458,7 @@ int main(int argc, char **argv) {
     protected_vector(dir);
     large_vector(dir);
     features_vector(dir);
+    usage_vector(dir);
     managed();
     if (fixture) live(fixture);
     if (getenv("PURPLE_PROTECTED")) protected_live(getenv("PURPLE_PROTECTED"));

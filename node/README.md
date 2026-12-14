@@ -59,6 +59,17 @@ if (purple.hasFeature("export_pdf")) showExportButton();
 const codes = purple.features();
 ```
 
+## Usage-based licenses
+
+A tier can give each key a number of units, such as exports, minutes or credits, per month, per year or in total. Before the app does the work, it records the units with purple. purple counts them only while the key works and units are left, so do the work only when the result is ok. A negative amount gives units back. Recording needs the internet; the count from the last signed reply is there offline too.
+
+```ts
+const r = await purple.recordUsage(1);
+if (r.ok) exportVideo();
+else if (r.errorCode === "usage_limit") showOutOfUnits(r.message);
+const { used, left, resetsAt } = purple.usage();
+```
+
 ## Tamper checks
 
 Each activation and check also says whether this app's code signature is intact and who signed it, so purple can spot

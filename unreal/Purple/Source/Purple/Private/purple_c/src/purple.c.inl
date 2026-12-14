@@ -932,7 +932,7 @@ long purple_features(const purple_state *s, char *out, size_t cap) {
 }
 
 /* POST /v1/licenses/{kind}. Returns the HTTP status (0 = unreachable) and the parsed reply. */
-static long call(purple_t *p, const char *kind, const saved_t *s, pj **reply) {
+static long call_with(purple_t *p, const char *kind, const saved_t *s, long amount, pj **reply) {
     pp_buf body = {0}, out = {0};
     char url[1200];
     long status;
@@ -950,6 +950,7 @@ static long call(purple_t *p, const char *kind, const saved_t *s, pj **reply) {
         crypto_wipe(secret, sizeof secret);
         if (!p->integrity_off) { pp_buf_adds(&body, ",\"integrity\":"); pp_buf_json_string(&body, purple_integrity_report()); }
     }
+    if (amount) { char a[32]; snprintf(a, sizeof a, "%ld", amount); pp_buf_adds(&body, ",\"amount\":"); pp_buf_json_string(&body, a); }
     pp_buf_adds(&body, "}");
     snprintf(url, sizeof url, "%s/v1/licenses/%s", p->api_base, kind);
     status = http(p, "POST", url, body.s, &out);
@@ -957,6 +958,75 @@ static long call(purple_t *p, const char *kind, const saved_t *s, pj **reply) {
     if (status && !*reply) status = 0;   /* not JSON: treat as unreachable */
     pp_buf_free(&body); pp_buf_free(&out);
     return status;
+}
+
+static long call(purple_t *p, const char *kind, const saved_t *s, pj **reply) { return call_with(p, kind, s, 0, reply); }
+
+purple_usage purple_usage_of(const purple_state *s) {
+    purple_usage u;
+    pj *lic;
+    double d;
+    const char *t;
+    memset(&u, 0, sizeof u);
+    u.limit = -1; u.left = -1;
+    if (!s || !s->license_json[0] || !(lic = pj_parse(s->license_json))) return u;
+    u.ok = 1;
+    if (pj_has_number(lic, "usage_limit", &d)) u.limit = (long long)d;
+    if (pj_has_number(lic, "usage_used", &d)) u.used = (long long)d;
+    if (pj_has_number(lic, "usage_left", &d)) u.left = (long long)d;
+    if ((t = pj_str(lic, "usage_period"))) copy(u.period, sizeof u.period, t);
+    if ((t = pj_str(lic, "usage_resets_at"))) copy(u.resets_at, sizeof u.resets_at, t);
+    pj_free(lic);
+    return u;
+}
+
+purple_usage purple_record_usage(purple_t *p, long amount) {
+    saved_t s = load(p);
+    pj *j = NULL;
+    long status;
+    const pj *block;
+    const char *payload, *sig, *code, *msg;
+    purple_state st;
+    purple_usage u;
+    int ok;
+    if (!amount || amount > 1000000 || amount < -1000000) {
+        saved_free(&s);
+        st = purple_status(p); u = purple_usage_of(&st); u.ok = 0;
+        copy(u.error_code, sizeof u.error_code, "invalid_request");
+        copy(u.message, sizeof u.message, "The amount must be a whole number from 1 to 1,000,000, or from -1 to -1,000,000.");
+        return u;
+    }
+    if (!s.license_key || !s.instance_id) {
+        saved_free(&s);
+        st = purple_status(p); u = purple_usage_of(&st); u.ok = 0;
+        copy(u.error_code, sizeof u.error_code, "not_activated");
+        return u;
+    }
+    status = call_with(p, "use", &s, amount, &j);
+    if (!status || status >= 500) {
+        pj_free(j); saved_free(&s);
+        st = purple_status(p); u = purple_usage_of(&st); u.ok = 0;
+        copy(u.error_code, sizeof u.error_code, "unreachable");
+        return u;
+    }
+    block = pj_get(j, "purple");
+    payload = pj_str(block, "payload"); sig = pj_str(block, "signature");
+    if (payload && sig && keep_reply(p, payload, sig, NULL)) {
+        saved_t fresh = load(p);
+        free(fresh.payload); free(fresh.signature);
+        fresh.payload = strdup(payload); fresh.signature = strdup(sig);
+        st = judge(p, &fresh, fresh.payload, fresh.signature, 0, NULL);
+        if (st.valid) save(p, &fresh);
+        saved_free(&fresh);
+    }
+    ok = pj_is_true(j, "used");
+    code = pj_str(j, "error_code"); msg = pj_str(j, "error");
+    st = purple_status(p);
+    u = purple_usage_of(&st);
+    u.ok = ok;
+    if (!ok) { copy(u.error_code, sizeof u.error_code, code ? code : "server"); copy(u.message, sizeof u.message, msg); }
+    pj_free(j); saved_free(&s);
+    return u;
 }
 
 purple_state purple_activate(purple_t *p, const char *key) {

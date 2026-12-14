@@ -36,7 +36,7 @@ from . import _chacha, _ed25519
 
 __version__ = "1.0.0"
 __all__ = [
-    "Purple", "LicenseState", "License", "Reason", "Outcome", "Update", "UpdateFile", "UpdateCheck",
+    "Purple", "LicenseState", "License", "Reason", "Outcome", "Usage", "UsageResult", "Update", "UpdateFile", "UpdateCheck",
     "Store", "FileStore", "MemoryStore", "verify_signature", "decode_payload", "device_id_for", "raw_machine_id",
     "managed_license_key", "open_sealed", "integrity_report",
 ]
@@ -133,6 +133,22 @@ class LicenseState:
 class Outcome:
     ok: bool
     message: Optional[str] = None
+
+
+@dataclass
+class Usage:
+    limit: Optional[int] = None
+    used: int = 0
+    left: Optional[int] = None
+    resets_at: Optional[_dt.datetime] = None
+
+
+@dataclass
+class UsageResult:
+    ok: bool
+    error_code: Optional[str] = None
+    message: Optional[str] = None
+    usage: Usage = field(default_factory=Usage)
 
 
 @dataclass
@@ -588,7 +604,7 @@ class Purple:
             return None
         return (status, j) if isinstance(j, dict) else None
 
-    def _call(self, kind: str, s: Dict[str, Any]):
+    def _call(self, kind: str, s: Dict[str, Any], extra: Optional[Dict[str, Any]] = None):
         body: Dict[str, Any] = {"license_key": s.get("license_key") or "", "product_id": self.product_id, "app_version": self.app_version}
         if self.app_released_at:
             body["app_released_at"] = self.app_released_at
@@ -603,6 +619,7 @@ class Purple:
                 rep = integrity_report()
                 if rep:
                     body["integrity"] = rep
+        body.update(extra or {})
         return self._request("POST", f"{self.api_base}/v1/licenses/{kind}", body)
 
     def _device_secret(self, s: Dict[str, Any]) -> str:
@@ -638,6 +655,35 @@ class Purple:
 
     def has_feature(self, code: str) -> bool:
         return code in self.features()
+
+    def usage(self) -> Usage:
+        lic = self.status().license
+        raw = lic.raw if lic else {}
+        num = lambda v: v if isinstance(v, int) and not isinstance(v, bool) else None
+        at = _parse_time(raw.get("usage_resets_at"))
+        return Usage(limit=num(raw.get("usage_limit")), used=num(raw.get("usage_used")) or 0, left=num(raw.get("usage_left")),
+                     resets_at=_dt.datetime.fromtimestamp(at / 1000, tz=_dt.timezone.utc) if at is not None else None)
+
+    def record_usage(self, amount: int = 1) -> UsageResult:
+        if not isinstance(amount, int) or isinstance(amount, bool) or amount == 0 or abs(amount) > 1_000_000:
+            raise ValueError("amount must be a whole number from 1 to 1,000,000, or from -1 to -1,000,000")
+        with self._lock:
+            s = self._load()
+            if not s.get("license_key") or not s.get("instance_id"):
+                return UsageResult(ok=False, error_code="not_activated", usage=self.usage())
+            r = self._call("use", s, {"amount": str(amount)})
+            if r is None or r[0] >= 500:
+                return UsageResult(ok=False, error_code="unreachable", usage=self.usage())
+            _, j = r
+            block = j.get("purple") if isinstance(j.get("purple"), dict) else {}
+            payload, sig = block.get("payload"), block.get("signature")
+            if payload and sig and verify_signature(payload, sig, self.public_keys):
+                lic = decode_payload(payload)
+                if lic is not None and lic.valid and lic.raw.get("instance_id") == s.get("instance_id"):
+                    self._save(dict(self._load(), payload=payload, signature=sig))
+            ok = j.get("used") is True
+            return UsageResult(ok=ok, error_code=None if ok else (j.get("error_code") or "server"),
+                               message=None if ok else j.get("error"), usage=self.usage())
 
     def _judge(self, s: Dict[str, Any], payload: str, signature: str, offline: bool, message: Optional[str] = None) -> LicenseState:
         base: Dict[str, Any] = dict(offline=offline, license_key=s.get("license_key"), message=message)

@@ -8,6 +8,7 @@
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FPurpleStatePin, const FPurpleState&, State);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FPurpleDonePin, bool, bOk, const FString&, Message);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FPurpleUpdatePin, const FPurpleUpdate&, Update);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FPurpleUsagePin, const FPurpleUsage&, Usage);
 
 /** Blueprint nodes for Check, Activate and Start Trial: they run off the game thread and fire Done with the answer. */
 UCLASS()
@@ -80,4 +81,23 @@ public:
 
 private:
 	TWeakObjectPtr<UObject> World;
+};
+
+UCLASS(meta = (ToolTip = "The Blueprint node for Record Usage."))
+class PURPLE_API UPurpleUsageAction : public UBlueprintAsyncActionBase
+{
+	GENERATED_BODY()
+
+public:
+	UPROPERTY(BlueprintAssignable)
+	FPurpleUsagePin Done;
+
+	UFUNCTION(BlueprintCallable, Category = "purple", meta = (BlueprintInternalUseOnly = "true", WorldContext = "WorldContextObject", DisplayName = "Record Usage", ToolTip = "Usage-based keys: tell purple this copy used Amount units. Check bOk before doing the work."))
+	static UPurpleUsageAction* RecordUsage(UObject* WorldContextObject, int32 Amount = 1);
+
+	virtual void Activate() override;
+
+private:
+	TWeakObjectPtr<UObject> World;
+	int32 Amount = 1;
 };

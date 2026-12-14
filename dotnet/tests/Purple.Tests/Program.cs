@@ -47,6 +47,21 @@ Check(!Ed25519.Verify(H("3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f
     Check(!other.HasFeature("export_pdf"), "no features when the license isn't valid");
 }
 
+{
+    var u = v.GetProperty("usage");
+    var store = new MemoryStore();
+    store.Write("{\"v\":1,\"license_key\":\"K\",\"instance_id\":\"inst-1\",\"payload\":\"" + S(u, "payload") + "\",\"signature\":\"" + S(u, "signature") + "\",\"latest_seen\":null,\"beta\":false,\"beta_allowed\":null}");
+    using var p = new PurpleClient(new PurpleOptions
+    { ProductId = "prod_test", PublicKeys = new[] { S(u, "public_key") }, AppVersion = "1.0.0", Store = store, MachineId = "abc-123", Now = () => DateTimeOffset.Parse("2026-12-05T00:00:00Z"), ApiBase = "http://127.0.0.1:9" });
+    var n = p.Usage();
+    Check(n.Limit == u.GetProperty("limit").GetInt64(), "usage limit");
+    Check(n.Used == u.GetProperty("used").GetInt64(), "usage used");
+    Check(n.Left == u.GetProperty("left").GetInt64(), "usage left");
+    Check(n.ResetsAt == DateTimeOffset.Parse(S(u, "resets_at")), "usage resets");
+    var r = p.RecordUsageAsync(1).GetAwaiter().GetResult();
+    Check(!r.Ok && r.ErrorCode == "unreachable", "usage offline");
+}
+
 // Offline decisions
 {
     var store = new MemoryStore();

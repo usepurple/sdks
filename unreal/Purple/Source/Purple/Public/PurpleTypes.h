@@ -103,6 +103,36 @@ struct PURPLE_API FPurpleState
 	TArray<FString> Features;
 };
 
+USTRUCT(BlueprintType, meta = (ToolTip = "A usage-based key's count. From Record Usage, bOk says purple counted the units."))
+struct PURPLE_API FPurpleUsage
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "purple")
+	bool bOk = false;
+
+	UPROPERTY(BlueprintReadOnly, Category = "purple", meta = (ToolTip = "Units allowed this period, or -1 for no limit."))
+	int64 Limit = -1;
+
+	UPROPERTY(BlueprintReadOnly, Category = "purple")
+	int64 Used = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "purple", meta = (ToolTip = "Units left, or -1 for no limit."))
+	int64 Left = -1;
+
+	UPROPERTY(BlueprintReadOnly, Category = "purple", meta = (ToolTip = "month or year, or empty when the count never starts again."))
+	FString Period;
+
+	UPROPERTY(BlueprintReadOnly, Category = "purple", meta = (ToolTip = "When the count starts again, or empty."))
+	FString ResetsAt;
+
+	UPROPERTY(BlueprintReadOnly, Category = "purple", meta = (ToolTip = "Why not: usage_limit, unreachable, not_activated, or purple's code for the key."))
+	FString ErrorCode;
+
+	UPROPERTY(BlueprintReadOnly, Category = "purple")
+	FString Message;
+};
+
 USTRUCT(BlueprintType, meta = (ToolTip = "The answer to Check For Updates."))
 struct PURPLE_API FPurpleUpdate
 {
@@ -165,5 +195,6 @@ struct PURPLE_API FPurpleUpdate
 
 DECLARE_DELEGATE_OneParam(FOnPurpleChecked, const FPurpleState&);
 DECLARE_DELEGATE_OneParam(FOnPurpleUpdateChecked, const FPurpleUpdate&);
+DECLARE_DELEGATE_OneParam(FOnPurpleUsage, const FPurpleUsage&);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnPurpleStateChanged, const FPurpleState&, State);
 DECLARE_DELEGATE_TwoParams(FOnPurpleDone, bool /* bOk */, const FString& /* Message */);

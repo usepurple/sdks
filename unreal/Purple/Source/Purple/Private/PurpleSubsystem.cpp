@@ -167,6 +167,52 @@ FString UPurpleSubsystem::ProtectedValue(const FString& Name) const
 	});
 }
 
+static FPurpleUsage ToUsage(const purple_usage& U)
+{
+	FPurpleUsage R;
+	R.bOk = U.ok != 0;
+	R.Limit = U.limit;
+	R.Used = U.used;
+	R.Left = U.left;
+	R.Period = Str(U.period);
+	R.ResetsAt = Str(U.resets_at);
+	R.ErrorCode = Str(U.error_code);
+	R.Message = Str(U.message);
+	return R;
+}
+
+FPurpleUsage UPurpleSubsystem::Usage()
+{
+	if (!Handle) return FPurpleUsage();
+	return Quick(*Handle, [](purple_t* P)
+	{
+		const purple_state S = purple_status(P);
+		return ToUsage(purple_usage_of(&S));
+	});
+}
+
+void UPurpleSubsystem::RecordUsage(int32 Amount, FOnPurpleUsage Done)
+{
+	if (!Handle)
+	{
+		FPurpleUsage U;
+		U.ErrorCode = TEXT("not_activated");
+		U.Message = NotConfigured().Message;
+		Done.ExecuteIfBound(U);
+		return;
+	}
+	TSharedPtr<FPurpleHandle, ESPMode::ThreadSafe> H = Handle;
+	Async(EAsyncExecution::ThreadPool, [H, Amount, Done = MoveTemp(Done)]() mutable
+	{
+		FPurpleUsage U;
+		{
+			FScopeLock L(&H->Lock);
+			U = ToUsage(purple_record_usage(H->P, Amount));
+		}
+		AsyncTask(ENamedThreads::GameThread, [U, Done = MoveTemp(Done)]() { Done.ExecuteIfBound(U); });
+	});
+}
+
 bool UPurpleSubsystem::HasFeature(const FPurpleState& State, const FString& Code)
 {
 	return State.bValid && State.Features.Contains(Code);

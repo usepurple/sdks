@@ -51,6 +51,11 @@ public:
 	UFUNCTION(BlueprintPure, Category = "purple")
 	bool IsConfigured() const;
 
+	UFUNCTION(BlueprintCallable, Category = "purple")
+	FPurpleUsage Usage();
+
+	void RecordUsage(int32 Amount, FOnPurpleUsage Done);
+
 	/** Check with purple, or from the saved reply when purple can't be reached. At launch. */
 	void Check(FOnPurpleChecked Done);
 	/** Activate a key on this computer, when the player enters it. */

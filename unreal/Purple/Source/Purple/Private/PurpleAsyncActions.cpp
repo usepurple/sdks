@@ -135,3 +135,33 @@ void UPurpleUpdateAction::Activate()
 	}
 	Purple->CheckForUpdates(MoveTemp(Then));
 }
+
+UPurpleUsageAction* UPurpleUsageAction::RecordUsage(UObject* WorldContextObject, int32 Amount)
+{
+	UPurpleUsageAction* A = NewObject<UPurpleUsageAction>();
+	A->RegisterWithGameInstance(WorldContextObject);
+	A->World = WorldContextObject;
+	A->Amount = Amount;
+	return A;
+}
+
+void UPurpleUsageAction::Activate()
+{
+	UPurpleSubsystem* Purple = SubsystemFor(World.Get());
+	TWeakObjectPtr<UPurpleUsageAction> Self(this);
+	FOnPurpleUsage Then = FOnPurpleUsage::CreateLambda([Self](const FPurpleUsage& Usage)
+	{
+		if (!Self.IsValid()) return;
+		Self->Done.Broadcast(Usage);
+		Self->SetReadyToDestroy();
+	});
+	if (!Purple)
+	{
+		FPurpleUsage Usage;
+		Usage.ErrorCode = TEXT("not_activated");
+		Usage.Message = TEXT("purple isn't available here: there's no game instance.");
+		Then.Execute(Usage);
+		return;
+	}
+	Purple->RecordUsage(Amount, MoveTemp(Then));
+}

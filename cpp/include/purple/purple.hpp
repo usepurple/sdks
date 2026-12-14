@@ -94,6 +94,18 @@ struct State {
     bool has_feature(const std::string &code) const { return valid && std::find(features.begin(), features.end(), code) != features.end(); }
 };
 
+struct Usage {
+    bool ok = false;
+    std::optional<long long> limit;
+    long long used = 0;
+    std::optional<long long> left;
+    std::optional<std::string> period;
+    std::optional<std::string> resets_at;
+    std::optional<std::string> error_code;
+    std::string message;
+    explicit operator bool() const { return ok; }
+};
+
 /// The answer to deactivate(), release() and download_update().
 struct Outcome {
     bool ok = false;
@@ -155,6 +167,16 @@ inline State from(const purple_state &s) {
     }
     return r;
 }
+inline Usage usage_from(const purple_usage &u) {
+    Usage r;
+    r.ok = u.ok != 0;
+    if (u.limit >= 0) r.limit = u.limit;
+    r.used = u.used;
+    if (u.left >= 0) r.left = u.left;
+    r.period = opt(u.period); r.resets_at = opt(u.resets_at); r.error_code = opt(u.error_code);
+    r.message = u.message;
+    return r;
+}
 struct Free { void operator()(purple_t *p) const { purple_free(p); } };
 }  // namespace detail
 
@@ -198,6 +220,9 @@ public:
     State start_trial() { return p_ ? detail::from(purple_start_trial(p_.get())) : broken(); }
     /// Offline activation, step 2: the license file's text from the customer page. Checked, then saved if good.
     State import_license_file(const std::string &text) { return p_ ? detail::from(purple_import_license_file(p_.get(), text.c_str())) : broken(); }
+
+    Usage usage() { if (!p_) return {}; purple_state s = purple_status(p_.get()); return detail::usage_from(purple_usage_of(&s)); }
+    Usage record_usage(long amount = 1) { return p_ ? detail::usage_from(purple_record_usage(p_.get(), amount)) : Usage{}; }
 
     /// Free this computer's seat and forget the key.
     Outcome deactivate() { return outcome(purple_deactivate); }

@@ -140,6 +140,22 @@ It's true only while the license is valid and includes the code; a refused reply
 | C / C++ | `purple_has_feature(p, "export_pdf")` / `state.has_feature("export_pdf")` |
 | Unreal | `HasFeature(State, "export_pdf")` on the purple subsystem |
 
+## Usage-based licenses
+
+A tier can give each key a number of units, such as exports, minutes or credits, per month, per year or in total. Before the app does the work, it records the units with purple. purple counts them only while the key works and units are left, so do the work only when the result is ok. A negative amount gives units back. Recording needs the internet; the count from the last signed reply is there offline too.
+
+| SDK | Record one unit |
+| --- | --- |
+| Node / Electron | `await purple.recordUsage(1)` |
+| Python | `purple.record_usage(1)` |
+| Rust | `purple.record_usage(1)` |
+| Swift | `await purple.recordUsage(1)` |
+| .NET / Unity | `await client.RecordUsageAsync(1)` |
+| C / C++ | `purple_record_usage(p, 1)` / `client.record_usage(1)` |
+| Unreal | `RecordUsage(1, Done)` or the Record Usage node |
+
+Each SDK also reads the count offline (`usage()`, `Usage()`, `purple_usage_of`). Your own server can record units too, with `POST /licenses/{id}/usage` on the management API.
+
 ## Tamper checks
 
 With each activation and check, every SDK tells purple whether the running app's code signature is intact and who

@@ -98,6 +98,17 @@ typedef struct {
 } purple_state;
 
 typedef struct {
+    int ok;
+    long long limit;
+    long long used;
+    long long left;
+    char period[8];
+    char resets_at[40];
+    char error_code[32];
+    char message[512];
+} purple_usage;
+
+typedef struct {
     int available;
     int beta_allowed;                /* show the Beta toggle only when this is 1 */
     char channel[16];                /* stable or beta */
@@ -166,6 +177,8 @@ long purple_protected_value(purple_t *p, const char *name, char *out, size_t cap
 long purple_protected_values(purple_t *p, char *out, size_t cap);
 int purple_has_feature(const purple_state *s, const char *code);
 long purple_features(const purple_state *s, char *out, size_t cap);
+purple_usage purple_usage_of(const purple_state *s);
+purple_usage purple_record_usage(purple_t *p, long amount);
 /* Tamper checks: this app's own code signature as one short JSON string, worked out once per run:
  * {"v":1,"os","signed","signer","sha256"}. signed is null when it can't be told (Linux, or the system tool is missing). */
 const char *purple_integrity_report(void);

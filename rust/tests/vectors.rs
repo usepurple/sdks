@@ -76,6 +76,26 @@ fn features_vector() {
 }
 
 #[test]
+fn usage_vector() {
+    let v = vectors();
+    let u = &v["usage"];
+    let key = u["public_key"].as_str().unwrap();
+    let saved = serde_json::json!({ "v": 1, "license_key": "K", "instance_id": "inst-1", "payload": u["payload"], "signature": u["signature"], "latest_seen": null, "beta": false, "beta_allowed": null }).to_string();
+    let store = MemoryStore::new();
+    store.write(&saved);
+    let p = Purple::new(Config::new("prod_test", [key.to_string()], "1.0.0").api_base("http://127.0.0.1:9").machine_id("abc-123").store(store).clock(|| at("2026-12-05"))).unwrap();
+    let got = p.usage();
+    assert_eq!(got.limit, u["limit"].as_u64());
+    assert_eq!(got.used, u["used"].as_u64().unwrap());
+    assert_eq!(got.left, u["left"].as_u64());
+    assert!(got.resets_at.is_some());
+    let r = p.record_usage(2).unwrap();
+    assert!(!r.ok);
+    assert_eq!(r.error_code.as_deref(), Some("unreachable"));
+    assert!(p.record_usage(0).is_err());
+}
+
+#[test]
 fn offline_decisions() {
     let v = vectors();
     let sig = &v["signature"];

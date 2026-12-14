@@ -148,6 +148,14 @@ pub struct License {
     #[serde(deserialize_with = "null_as_default")]
     pub launches_used: u64,
     pub launches_left: Option<u64>,
+    pub usage_limit: Option<u64>,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub usage_used: u64,
+    pub usage_left: Option<u64>,
+    #[serde(default)]
+    pub usage_period: Option<String>,
+    #[serde(default)]
+    pub usage_resets_at: Option<String>,
     #[serde(deserialize_with = "null_as_default")]
     pub checked_at: String,
     #[serde(deserialize_with = "null_as_default")]
@@ -212,6 +220,22 @@ impl LicenseState {
 }
 
 /// The answer to [`Purple::deactivate`] and [`Purple::release`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Usage {
+    pub limit: Option<u64>,
+    pub used: u64,
+    pub left: Option<u64>,
+    pub resets_at: Option<SystemTime>,
+}
+
+#[derive(Debug, Clone)]
+pub struct UsageResult {
+    pub ok: bool,
+    pub error_code: Option<String>,
+    pub message: Option<String>,
+    pub usage: Usage,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Outcome {
     pub ok: bool,
@@ -793,7 +817,9 @@ impl Purple {
         }
     }
 
-    fn call(&self, kind: &str, st: &mut Saved) -> Reply {
+    fn call(&self, kind: &str, st: &mut Saved) -> Reply { self.call_with(kind, st, None) }
+
+    fn call_with(&self, kind: &str, st: &mut Saved, amount: Option<i64>) -> Reply {
         let c = &self.inner.cfg;
         let mut body = json!({ "license_key": st.license_key.clone().unwrap_or_default(), "product_id": c.product_id, "app_version": c.app_version });
         if let Some(r) = &c.app_released_at { body["app_released_at"] = json!(r); }
@@ -816,6 +842,7 @@ impl Purple {
             body["device_secret"] = json!(st.device_secret);
             if c.integrity_check { if let Some(r) = integrity_report() { body["integrity"] = json!(r); } }
         }
+        if let Some(a) = amount { body["amount"] = json!(a.to_string()); }
         self.post(&format!("/v1/licenses/{kind}"), body)
     }
 
@@ -882,6 +909,42 @@ impl Purple {
     }
 
     pub fn has_feature(&self, code: &str) -> bool { self.features().iter().any(|f| f == code) }
+
+    pub fn usage(&self) -> Usage {
+        let Some(l) = self.status().license else { return Usage::default() };
+        Usage { limit: l.usage_limit, used: l.usage_used, left: l.usage_left, resets_at: l.usage_resets_at.as_deref().and_then(parse_time).map(from_ms) }
+    }
+
+    pub fn record_usage(&self, amount: i64) -> Result<UsageResult, Error> {
+        if amount == 0 || amount.abs() > 1_000_000 {
+            return Err(Error("amount must be a whole number from 1 to 1,000,000, or from -1 to -1,000,000".into()));
+        }
+        let g = self.inner.lock.lock().unwrap();
+        let mut st = self.load();
+        let fail = |code: &str, message: Option<String>| UsageResult { ok: false, error_code: Some(code.to_string()), message, usage: Usage::default() };
+        if st.license_key.is_none() || st.instance_id.is_none() {
+            drop(g);
+            return Ok(UsageResult { usage: self.usage(), ..fail("not_activated", None) });
+        }
+        let j = match self.call_with("use", &mut st, Some(amount)) {
+            Reply::Got(code, j) if code < 500 => j,
+            _ => { drop(g); return Ok(UsageResult { usage: self.usage(), ..fail("unreachable", None) }); }
+        };
+        let block = j.get("purple").and_then(Value::as_object);
+        if let (Some(payload), Some(sig)) = (block.and_then(|b| s(b, "payload")), block.and_then(|b| s(b, "signature"))) {
+            let fresh = verify_signature(&payload, &sig, &self.inner.cfg.public_keys).then(|| decode_payload(&payload)).flatten();
+            if fresh.is_some_and(|l| l.valid && l.instance_id == st.instance_id) {
+                let mut now = self.load();
+                now.payload = Some(payload);
+                now.signature = Some(sig);
+                self.save(&now);
+            }
+        }
+        drop(g);
+        let ok = j.get("used") == Some(&Value::Bool(true));
+        let out = if ok { UsageResult { ok: true, error_code: None, message: None, usage: Usage::default() } } else { fail(s(&j, "error_code").as_deref().unwrap_or("server"), s(&j, "error")) };
+        Ok(UsageResult { usage: self.usage(), ..out })
+    }
 
     /// Decide from the saved reply only, without the network.
     pub fn status(&self) -> LicenseState {
@@ -1270,6 +1333,10 @@ impl Purple {
     pub async fn check_for_updates_async(&self, beta: Option<bool>, platform: Option<String>, arch: Option<String>) -> UpdateCheck {
         let me = self.clone();
         tokio::task::spawn_blocking(move || me.check_for_updates(beta, platform.as_deref(), arch.as_deref())).await.expect("purple: a background task panicked")
+    }
+    pub async fn record_usage_async(&self, amount: i64) -> Result<UsageResult, Error> {
+        let me = self.clone();
+        tokio::task::spawn_blocking(move || me.record_usage(amount)).await.expect("purple: a background task panicked")
     }
 }
 

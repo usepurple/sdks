@@ -73,6 +73,20 @@ class Vectors(unittest.TestCase):
             self.assertFalse(p.has_feature(c))
         self.assertFalse(self.mk(st, product="prod_other", keys=(f["public_key"],)).has_feature(f["has"][0]))
 
+    def test_usage(self):
+        u = V["usage"]
+        st = MemoryStore()
+        st.write(json.dumps({"v": 1, "license_key": "K", "instance_id": "inst-1", "payload": u["payload"], "signature": u["signature"], "latest_seen": None, "beta": False, "beta_allowed": None}))
+        p = self.mk(st, keys=(u["public_key"],))
+        got = p.usage()
+        self.assertEqual((got.limit, got.used, got.left), (u["limit"], u["used"], u["left"]))
+        self.assertEqual(got.resets_at.strftime("%Y-%m-%dT%H:%M:%S.000Z"), u["resets_at"])
+        r = p.record_usage(2)
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_code, "unreachable")
+        with self.assertRaises(ValueError):
+            p.record_usage(0)
+
     def test_offline_decisions(self):
         clock = Clock(day("2026-12-05"))
         p = self.mk(self.saved(), clock=clock)

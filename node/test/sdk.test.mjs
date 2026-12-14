@@ -52,6 +52,24 @@ test("shared vector: features", () => {
   for (const c of f.has_not) assert.equal(p.hasFeature(c), false);
   assert.equal(mk("prod_other").hasFeature(f.has[0]), false, "no features when the license isn't valid");
 });
+test("shared vector: usage", async () => {
+  const u = V.usage;
+  assert.equal(verifySignature(u.payload, u.signature, [u.public_key]), true);
+  const store = new MemoryStore();
+  store.write(JSON.stringify({ v: 1, license_key: "K", instance_id: "inst-1", payload: u.payload, signature: u.signature, latest_seen: null, beta: false, beta_allowed: null }));
+  const calls = [];
+  const fetchFn = async (url, init) => { calls.push({ url, body: JSON.parse(init.body) }); return new Response(JSON.stringify({ valid: true, used: false, error: "No units left.", error_code: "usage_limit" }), { status: 200, headers: { "Content-Type": "application/json" } }); };
+  const p = new Purple({ productId: "prod_test", publicKeys: [u.public_key], appVersion: "1.0.0", store, machineId: "abc-123", now: () => new Date("2026-12-05T00:00:00Z"), fetch: fetchFn, integrityCheck: false });
+  const got = p.usage();
+  assert.deepEqual([got.limit, got.used, got.left, got.resetsAt?.toISOString()], [u.limit, u.used, u.left, u.resets_at]);
+  const r = await p.recordUsage(3);
+  assert.equal(r.ok, false);
+  assert.equal(r.errorCode, "usage_limit");
+  assert.equal(calls[0].url.endsWith("/v1/licenses/use"), true);
+  assert.equal(calls[0].body.amount, "3");
+  assert.equal(calls[0].body.instance_id, "inst-1");
+  await assert.rejects(() => p.recordUsage(0));
+});
 test("offline checks refuse a reply without a usable valid_until", () => {
   const { publicKey, privateKey } = generateKeyPairSync("ed25519");
   const pub = Buffer.from(publicKey.export({ format: "jwk" }).x, "base64url").toString("base64");

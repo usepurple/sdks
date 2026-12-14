@@ -51,6 +51,11 @@ public struct SignedLicense: @unchecked Sendable {
     public var expiresAt: Date? { Purple.date(raw["expires_at"] as? String) }
     public var launchLimit: Int? { (raw["launch_limit"] as? NSNumber)?.intValue }
     public var launchesLeft: Int? { (raw["launches_left"] as? NSNumber)?.intValue }
+    public var usageLimit: Int? { (raw["usage_limit"] as? NSNumber)?.intValue }
+    public var usageUsed: Int { (raw["usage_used"] as? NSNumber)?.intValue ?? 0 }
+    public var usageLeft: Int? { (raw["usage_left"] as? NSNumber)?.intValue }
+    public var usagePeriod: String? { raw["usage_period"] as? String }
+    public var usageResetsAt: Date? { Purple.date(raw["usage_resets_at"] as? String) }
     public var checkedAt: Date? { Purple.date(raw["checked_at"] as? String) }
     public var validUntil: Date? { Purple.date(raw["valid_until"] as? String) }
     public var testMode: Bool { raw["test_mode"] as? Bool ?? false }
@@ -82,6 +87,20 @@ public struct LicenseState: Sendable {
     /// purple's stable code when it refused this request just now (key_not_found, instance_not_found, expired, wrong_version, no_seats, ...).
     /// The `message` text may change; these don't.
     public internal(set) var errorCode: String? = nil
+}
+
+public struct Usage: Sendable, Equatable {
+    public let limit: Int?
+    public let used: Int
+    public let left: Int?
+    public let resetsAt: Date?
+}
+
+public struct UsageResult: Sendable {
+    public let ok: Bool
+    public let errorCode: String?
+    public let message: String?
+    public let usage: Usage
 }
 
 public struct UpdateFile: Sendable {
@@ -500,6 +519,31 @@ public final class Purple: @unchecked Sendable {
 
     public func hasFeature(_ code: String) -> Bool { features().contains(code) }
 
+    public func usage() -> Usage {
+        let l = status().license
+        return Usage(limit: l?.usageLimit, used: l?.usageUsed ?? 0, left: l?.usageLeft, resetsAt: l?.usageResetsAt)
+    }
+
+    public func recordUsage(_ amount: Int = 1) async -> UsageResult {
+        guard amount != 0, abs(amount) <= 1_000_000 else {
+            return UsageResult(ok: false, errorCode: "invalid_request", message: "The amount must be a whole number from 1 to 1,000,000, or from -1 to -1,000,000.", usage: usage())
+        }
+        let s = load()
+        guard s.licenseKey != nil, s.instanceId != nil else { return UsageResult(ok: false, errorCode: "not_activated", message: nil, usage: usage()) }
+        guard let reply = await call("use", s, extra: ["amount": String(amount)]), reply.0 < 500 else {
+            return UsageResult(ok: false, errorCode: "unreachable", message: nil, usage: usage())
+        }
+        let j = reply.1
+        let block = j["purple"] as? [String: Any]
+        if let payload = block?["payload"] as? String, let sig = block?["signature"] as? String,
+           Purple.verifySignature(payload: payload, signature: sig, publicKeys: publicKeys),
+           let signed = Purple.decode(payload), signed.isValid, signed.instanceId == s.instanceId {
+            locked { var now = load(); now.payload = payload; now.signature = sig; save(now) }
+        }
+        let ok = j["used"] as? Bool == true
+        return UsageResult(ok: ok, errorCode: ok ? nil : (j["error_code"] as? String ?? "server"), message: ok ? nil : j["error"] as? String, usage: usage())
+    }
+
     /// Decide from the saved reply only, without the network.
     public func status() -> LicenseState {
         lock.lock(); defer { lock.unlock() }
@@ -561,12 +605,13 @@ public final class Purple: @unchecked Sendable {
         }
     }
 
-    private func call(_ kind: String, _ s: Saved) async -> (Int, [String: Any])? {
+    private func call(_ kind: String, _ s: Saved, extra: [String: String] = [:]) async -> (Int, [String: Any])? {
         var body: [String: String] = ["license_key": s.licenseKey ?? "", "product_id": productId, "app_version": appVersion]
         if let r = appReleasedAt { body["app_released_at"] = r }
         if kind == "activate" { body["instance_name"] = deviceName; body["fingerprint"] = deviceId } else { body["instance_id"] = s.instanceId ?? "" }
         if kind != "deactivate" { body["device_secret"] = deviceSecret() }
         if kind != "deactivate", integrityCheck, let rep = Purple.integrityReport() { body["integrity"] = rep }
+        body.merge(extra) { _, new in new }
         var req = URLRequest(url: apiBase.appendingPathComponent("v1/licenses/\(kind)"))
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
