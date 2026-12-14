@@ -1,4 +1,7 @@
 /* purple C SDK. See include/purple.h and sdks/README.md. */
+#if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
+#  define _DARWIN_C_SOURCE
+#endif
 #include "purple.h"
 #include "purple_internal.h"
 #include "../vendor/monocypher/monocypher.h"
