@@ -182,3 +182,14 @@ jobs:
           cmake -S . -B build -DCMAKE_CXX_FLAGS="-Wall -Wextra -pedantic-errors -Werror"
           cmake --build build
           ./build/purple_cpp_test ../testdata
+
+  wordpress:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - working-directory: wordpress
+        run: |
+          php -v
+          find . -name '*.php' -print0 | xargs -0 -n1 php -l
+          php tests/run.php
+          php tests/wordpress.php

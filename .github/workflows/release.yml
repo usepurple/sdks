@@ -32,6 +32,7 @@ jobs:
           check java/build.gradle.kts "$(sed -n 's/^version = "\(.*\)"/\1/p' java/build.gradle.kts)"
           check android/build.gradle.kts "$(sed -n 's/^version = "\(.*\)"/\1/p' android/build.gradle.kts)"
           check go/purple.go "$(sed -n 's/^const Version = "\(.*\)"/\1/p' go/purple.go)"
+          check wordpress/purple/src/Client.php "$(sed -n "s/^[[:space:]]*const VERSION[[:space:]]*= '\(.*\)';/\1/p" wordpress/purple/src/Client.php)"
           exit $fail
 
   github:
@@ -41,15 +42,17 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v5
-      - name: Make the release, with the Unreal plugin attached
+      - name: Make the release, with the Unreal plugin and the WordPress library attached
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ github.ref_name }}
         run: |
           zip_name="purple-unreal-$VERSION.zip"
+          wp_zip="purple-wordpress-$VERSION.zip"
           (cd unreal && zip -qr "$RUNNER_TEMP/$zip_name" Purple)
+          (cd wordpress && zip -qr "$RUNNER_TEMP/$wp_zip" purple)
           if gh release view "$VERSION" > /dev/null 2>&1; then
-            gh release upload "$VERSION" "$RUNNER_TEMP/$zip_name" --clobber
+            gh release upload "$VERSION" "$RUNNER_TEMP/$zip_name" "$RUNNER_TEMP/$wp_zip" --clobber
           else
             printf '%s\n' \
               "The purple SDKs, version $VERSION." \
@@ -64,10 +67,11 @@ jobs:
               "- Go: go get github.com/usepurple/sdks/go@v$VERSION" \
               "- Unity: Package Manager, https://github.com/usepurple/sdks.git?path=unity#$VERSION" \
               "- Unreal Engine: unzip $zip_name into your project's Plugins folder" \
+              "- WordPress: unzip $wp_zip into your plugin or theme" \
               "- C and C++: the source below, or CMake find_package(purple)" \
               "" \
               "Docs: https://usepurple.dev/docs/" > "$RUNNER_TEMP/notes.md"
-            gh release create "$VERSION" --verify-tag --title "$VERSION" --notes-file "$RUNNER_TEMP/notes.md" "$RUNNER_TEMP/$zip_name"
+            gh release create "$VERSION" --verify-tag --title "$VERSION" --notes-file "$RUNNER_TEMP/notes.md" "$RUNNER_TEMP/$zip_name" "$RUNNER_TEMP/$wp_zip"
           fi
 
   npm:
