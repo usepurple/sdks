@@ -90,6 +90,26 @@ int main(int argc, char **argv) {
         std::remove("/tmp/purple-cpp-dev.json");
     }
 
+    {
+        const char *store = "/tmp/purple-cpp-features.json";
+        std::ofstream(store) << "{\"v\":1,\"license_key\":\"K\",\"instance_id\":\"inst-1\",\"payload\":\"" << field(v, "features", "payload") << "\",\"signature\":\""
+                             << field(v, "features", "signature") << "\",\"latest_seen\":null,\"beta\":false,\"beta_allowed\":null}";
+        purple::Config cfg;
+        cfg.product_id = "prod_test";
+        cfg.public_keys = {field(v, "features", "public_key")};
+        cfg.app_version = "1.0.0";
+        cfg.store_path = store;
+        cfg.machine_id = "abc-123";
+        cfg.api_base = "http://127.0.0.1:9";
+        purple::Client c(cfg);
+        purple_test_set_now(c.handle(), t("2026-12-05T00:00:00Z"));
+        auto s = c.status();
+        CHECK(s.valid, "features reply valid: " + purple::reason_name(s.reason));
+        CHECK((s.features == std::vector<std::string>{"export_pdf", "team_sync"}), "features listed");
+        CHECK(s.has_feature("export_pdf") && !s.has_feature("sso"), "has_feature");
+        std::remove(store);
+    }
+
     // Offline decisions from a saved reply.
     {
         const char *store = "/tmp/purple-cpp-test-store.json";

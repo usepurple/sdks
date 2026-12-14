@@ -52,6 +52,16 @@ sealed for that computer. A copy patched to say it's activated gets nothing to o
 var presetsKey = client.ProtectedValue("presets_key"); // null until a key is active
 ```
 
+## Features per tier
+
+Features a key unlocks, set per tier in purple (each product's Features) plus any extras on a license. True only
+while the license is valid and includes the code, offline too. Codes are matched exactly.
+
+```csharp
+if (client.HasFeature("export_pdf")) ShowExportButton();
+var codes = client.Features();
+```
+
 ## Tamper checks
 
 Each activation and check also says whether this app's code signature is intact and who signed it, so purple can spot

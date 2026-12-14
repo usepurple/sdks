@@ -40,6 +40,7 @@ public struct SignedLicense: @unchecked Sendable {
     public var productId: String? { raw["product_id"] as? String }
     public var tierId: String? { raw["tier_id"] as? String }
     public var tier: String? { raw["tier"] as? String }
+    public var features: [String] { (raw["features"] as? [Any])?.compactMap { $0 as? String } ?? [] }
     /// active, inactive, expired or disabled.
     public var status: String? { raw["status"] as? String }
     public var isValid: Bool { raw["valid"] as? Bool ?? false }
@@ -491,6 +492,13 @@ public final class Purple: @unchecked Sendable {
 
     /// One protected value by name, or nil.
     public func protectedValue(_ name: String) -> String? { protectedValues()[name] }
+
+    public func features() -> [String] {
+        let st = status()
+        return st.valid ? st.license?.features ?? [] : []
+    }
+
+    public func hasFeature(_ code: String) -> Bool { features().contains(code) }
 
     /// Decide from the saved reply only, without the network.
     public func status() -> LicenseState {

@@ -124,6 +124,22 @@ The value is empty (null, None, nil) until a key is activated, and again wheneve
 for something the app genuinely needs, not just as a yes/no, so a patched copy is missing real parts rather than one
 check. Lilac plan and up.
 
+## Features per tier
+
+Each product lists the features your app can unlock (Products, Features), each tier includes some of them, and a single
+license can get extras. Every signed reply carries the key's codes in `license.features`, so the check works offline.
+It's true only while the license is valid and includes the code; a refused reply has no features.
+
+| SDK | Check one feature |
+| --- | --- |
+| Node / Electron | `purple.hasFeature("export_pdf")` |
+| Python | `purple.has_feature("export_pdf")` |
+| Rust | `purple.has_feature("export_pdf")` |
+| Swift | `purple.hasFeature("export_pdf")` |
+| .NET / Unity | `client.HasFeature("export_pdf")` |
+| C / C++ | `purple_has_feature(p, "export_pdf")` / `state.has_feature("export_pdf")` |
+| Unreal | `HasFeature(State, "export_pdf")` on the purple subsystem |
+
 ## Tamper checks
 
 With each activation and check, every SDK tells purple whether the running app's code signature is intact and who

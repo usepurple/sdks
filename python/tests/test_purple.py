@@ -61,6 +61,18 @@ class Vectors(unittest.TestCase):
     def mk(self, store, product="prod_test", machine="abc-123", keys=(KEY,), clock=None):
         return Purple(product, list(keys), "1.0.0", api_base="http://127.0.0.1:9", machine_id=machine, store=store, now=clock or Clock(day("2026-12-05")), timeout=2)
 
+    def test_features(self):
+        f = V["features"]
+        st = MemoryStore()
+        st.write(json.dumps({"v": 1, "license_key": "K", "instance_id": "inst-1", "payload": f["payload"], "signature": f["signature"], "latest_seen": None, "beta": False, "beta_allowed": None}))
+        p = self.mk(st, keys=(f["public_key"],))
+        self.assertEqual(p.features(), f["has"])
+        for c in f["has"]:
+            self.assertTrue(p.has_feature(c))
+        for c in f["has_not"]:
+            self.assertFalse(p.has_feature(c))
+        self.assertFalse(self.mk(st, product="prod_other", keys=(f["public_key"],)).has_feature(f["has"][0]))
+
     def test_offline_decisions(self):
         clock = Clock(day("2026-12-05"))
         p = self.mk(self.saved(), clock=clock)

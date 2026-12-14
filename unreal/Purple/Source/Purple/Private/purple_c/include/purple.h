@@ -92,7 +92,7 @@ typedef struct {
     int floating;                    /* a floating key: this copy holds a seat until lease_expires_at */
     long heartbeat_seconds;          /* floating keys: call purple_check this often while the app runs (0 otherwise) */
     char lease_expires_at[40];
-    char license_json[4096];         /* the whole signed payload, decoded */
+    char license_json[8192];         /* the whole signed payload, decoded */
     char error_code[32];             /* purple's stable code when it refused this request just now (key_not_found,
                                         instance_not_found, expired, wrong_version, no_seats, ...); message may change, these don't */
 } purple_state;
@@ -164,6 +164,8 @@ const char *purple_device_id(purple_t *p);
  * purple_protected_values writes all of them as one JSON object, the same way. */
 long purple_protected_value(purple_t *p, const char *name, char *out, size_t cap);
 long purple_protected_values(purple_t *p, char *out, size_t cap);
+int purple_has_feature(const purple_state *s, const char *code);
+long purple_features(const purple_state *s, char *out, size_t cap);
 /* Tamper checks: this app's own code signature as one short JSON string, worked out once per run:
  * {"v":1,"os","signed","signer","sha256"}. signed is null when it can't be told (Linux, or the system tool is missing). */
 const char *purple_integrity_report(void);

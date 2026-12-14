@@ -19,6 +19,7 @@
 
 #include <cstdlib>
 #include <memory>
+#include <algorithm>
 #include <optional>
 #include <string>
 #include <utility>
@@ -89,6 +90,8 @@ struct State {
     bool floating = false;                     // a floating key: this copy holds a seat until lease_expires_at
     std::optional<long> heartbeat_seconds;     // floating keys: call check() this often while the app runs
     std::string license_json;                  // the whole signed payload, decoded
+    std::vector<std::string> features;
+    bool has_feature(const std::string &code) const { return valid && std::find(features.begin(), features.end(), code) != features.end(); }
 };
 
 /// The answer to deactivate(), release() and download_update().
@@ -138,6 +141,18 @@ inline State from(const purple_state &s) {
     r.floating = s.floating != 0;
     if (s.heartbeat_seconds > 0) r.heartbeat_seconds = s.heartbeat_seconds;
     r.license_json = s.license_json;
+    std::string list(8192, '\0');
+    long n = purple_features(&s, list.data(), list.size());
+    if (n > 0) {
+        list.resize(static_cast<size_t>(n));
+        size_t at = 0;
+        while (at <= list.size()) {
+            size_t end = list.find('\n', at);
+            if (end == std::string::npos) end = list.size();
+            r.features.push_back(list.substr(at, end - at));
+            at = end + 1;
+        }
+    }
     return r;
 }
 struct Free { void operator()(purple_t *p) const { purple_free(p); } };

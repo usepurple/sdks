@@ -895,6 +895,42 @@ long purple_protected_value(purple_t *p, const char *name, char *out, size_t cap
     return n;
 }
 
+static const pj *features_of(const purple_state *s, pj **doc) {
+    const pj *f;
+    *doc = NULL;
+    if (!s || !s->valid || !s->license_json[0]) return NULL;
+    *doc = pj_parse(s->license_json);
+    f = *doc ? pj_get(*doc, "features") : NULL;
+    return f && f->type == PJ_ARRAY ? f : NULL;
+}
+
+int purple_has_feature(const purple_state *s, const char *code) {
+    pj *doc;
+    const pj *f = features_of(s, &doc), *x;
+    int found = 0;
+    if (code && f) for (x = f->child; x && !found; x = x->next) found = x->type == PJ_STRING && !strcmp(x->str, code);
+    pj_free(doc);
+    return found;
+}
+
+long purple_features(const purple_state *s, char *out, size_t cap) {
+    pj *doc;
+    const pj *f = features_of(s, &doc), *x;
+    size_t n = 0, len;
+    if (!out || !cap) { pj_free(doc); return -1; }
+    out[0] = 0;
+    if (f) for (x = f->child; x; x = x->next) {
+        if (x->type != PJ_STRING) continue;
+        len = strlen(x->str);
+        if (n + (n ? 1 : 0) + len + 1 > cap) { pj_free(doc); out[0] = 0; return -1; }
+        if (n) out[n++] = '\n';
+        memcpy(out + n, x->str, len + 1);
+        n += len;
+    }
+    pj_free(doc);
+    return (long)n;
+}
+
 /* POST /v1/licenses/{kind}. Returns the HTTP status (0 = unreachable) and the parsed reply. */
 static long call(purple_t *p, const char *kind, const saved_t *s, pj **reply) {
     pp_buf body = {0}, out = {0};

@@ -64,6 +64,12 @@ static FPurpleState ToState(const purple_state& S)
 	R.HeartbeatSeconds = static_cast<int32>(S.heartbeat_seconds);
 	R.bTestMode = S.test_mode != 0;
 	R.LicenseJson = Str(S.license_json);
+	TArray<char> List;
+	List.SetNumZeroed(8192);
+	if (purple_features(&S, List.GetData(), List.Num()) > 0)
+	{
+		Str(List.GetData()).ParseIntoArray(R.Features, TEXT("\n"), true);
+	}
 	return R;
 }
 
@@ -159,6 +165,11 @@ FString UPurpleSubsystem::ProtectedValue(const FString& Name) const
 		const long N = purple_protected_value(P, reinterpret_cast<const char*>(Key.Get()), Out.GetData(), Out.Num());
 		return N > 0 ? Str(Out.GetData()) : FString();
 	});
+}
+
+bool UPurpleSubsystem::HasFeature(const FPurpleState& State, const FString& Code)
+{
+	return State.bValid && State.Features.Contains(Code);
 }
 
 FString UPurpleSubsystem::DeviceId() const

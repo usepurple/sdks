@@ -51,6 +51,7 @@ export interface SignedLicense {
   product_id: string;
   tier_id: string;
   tier: string;
+  features?: string[];
   status: "active" | "inactive" | "expired" | "disabled";
   valid: boolean;
   instance_id: string | null;
@@ -422,6 +423,15 @@ export class Purple {
   /** One protected value by name, or null. */
   protectedValue(name: string): string | null {
     return this.protectedValues()[name] ?? null;
+  }
+
+  features(): string[] {
+    const st = this.status();
+    return st.valid && Array.isArray(st.license?.features) ? st.license!.features!.filter((f) => typeof f === "string") : [];
+  }
+
+  hasFeature(code: string): boolean {
+    return this.features().includes(code);
   }
 
   /** Read the saved reply and decide, without the network. */

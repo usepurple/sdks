@@ -121,6 +121,8 @@ pub struct License {
     pub tier_id: String,
     #[serde(deserialize_with = "null_as_default")]
     pub tier: String,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub features: Vec<String>,
     /// active, inactive, expired or disabled.
     #[serde(deserialize_with = "null_as_default")]
     pub status: String,
@@ -872,6 +874,14 @@ impl Purple {
 
     /// One protected value by name.
     pub fn protected_value(&self, name: &str) -> Option<String> { self.protected_values().remove(name) }
+
+    pub fn features(&self) -> Vec<String> {
+        let st = self.status();
+        if !st.valid { return Vec::new() }
+        st.license.map(|l| l.features).unwrap_or_default()
+    }
+
+    pub fn has_feature(&self, code: &str) -> bool { self.features().iter().any(|f| f == code) }
 
     /// Decide from the saved reply only, without the network.
     pub fn status(&self) -> LicenseState {

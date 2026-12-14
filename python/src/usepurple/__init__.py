@@ -102,6 +102,10 @@ class License:
     def trial(self) -> bool: return self.raw.get("trial") is True
     @property
     def floating(self) -> bool: return self.raw.get("floating") is True
+    @property
+    def features(self) -> List[str]:
+        f = self.raw.get("features")
+        return [x for x in f if isinstance(x, str)] if isinstance(f, list) else []
 
 
 @dataclass
@@ -627,6 +631,13 @@ class Purple:
     def protected_value(self, name: str) -> Optional[str]:
         """One protected value by name, or None."""
         return self.protected_values().get(name)
+
+    def features(self) -> List[str]:
+        st = self.status()
+        return st.license.features if st.valid and st.license else []
+
+    def has_feature(self, code: str) -> bool:
+        return code in self.features()
 
     def _judge(self, s: Dict[str, Any], payload: str, signature: str, offline: bool, message: Optional[str] = None) -> LicenseState:
         base: Dict[str, Any] = dict(offline=offline, license_key=s.get("license_key"), message=message)

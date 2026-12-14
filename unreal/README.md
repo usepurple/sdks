@@ -77,6 +77,17 @@ sealed for that computer. A copy patched to say it's activated gets nothing to o
 const FString PresetsKey = GetGameInstance()->GetSubsystem<UPurpleSubsystem>()->ProtectedValue(TEXT("presets_key"));
 ```
 
+## Features per tier
+
+Features a key unlocks, set per tier in purple (each product's Features) plus any extras on a license. True only
+while the license is valid and includes the code, offline too. Codes are matched exactly.
+
+```cpp
+if (UPurpleSubsystem::HasFeature(State, TEXT("export_pdf"))) ShowExportButton();
+```
+
+In Blueprints, use **Has Feature** with the state from Check. `State.Features` lists every code.
+
 ## Tamper checks
 
 Each activation and check also says whether this app's code signature is intact and who signed it, so purple can spot

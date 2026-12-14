@@ -33,6 +33,20 @@ Check(Ed25519.Verify(H("3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f1
 Check(!Ed25519.Verify(H("3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c"), H("73"),
     H("92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00")), "RFC 8032 test 2, changed message");
 
+{
+    var f = v.GetProperty("features");
+    var store = new MemoryStore();
+    store.Write("{\"v\":1,\"license_key\":\"K\",\"instance_id\":\"inst-1\",\"payload\":\"" + S(f, "payload") + "\",\"signature\":\"" + S(f, "signature") + "\",\"latest_seen\":null,\"beta\":false,\"beta_allowed\":null}");
+    PurpleClient Mk(string product) => new PurpleClient(new PurpleOptions
+    { ProductId = product, PublicKeys = new[] { S(f, "public_key") }, AppVersion = "1.0.0", Store = store, MachineId = "abc-123", Now = () => DateTimeOffset.Parse("2026-12-05T00:00:00Z"), ApiBase = "http://127.0.0.1:9" });
+    using var p = Mk("prod_test");
+    Check(string.Join(",", p.Features()) == "export_pdf,team_sync", "features listed");
+    foreach (var c in f.GetProperty("has").EnumerateArray()) Check(p.HasFeature(c.GetString()!), "has " + c.GetString());
+    foreach (var c in f.GetProperty("has_not").EnumerateArray()) Check(!p.HasFeature(c.GetString()!), "not " + c.GetString());
+    using var other = Mk("prod_other");
+    Check(!other.HasFeature("export_pdf"), "no features when the license isn't valid");
+}
+
 // Offline decisions
 {
     var store = new MemoryStore();

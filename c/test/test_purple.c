@@ -326,6 +326,45 @@ static void large_vector(const char *dir) {
     free(text);
 }
 
+static void features_vector(const char *dir) {
+    const char *store = "/tmp/purple-c-test-features.json";
+    char path[1024], err[200], out[256], *text;
+    const char *keys[1];
+    pp_buf b = {0};
+    purple_config cfg;
+    purple_t *p;
+    purple_state s;
+    pj *v;
+    const pj *f;
+    snprintf(path, sizeof path, "%s/vectors.json", dir);
+    text = slurp(path);
+    v = pj_parse(text);
+    f = v ? pj_get(v, "features") : NULL;
+    CHECK(f != NULL, "vectors.json has the features vector");
+    if (!f) { pj_free(v); free(text); return; }
+    keys[0] = pj_str(f, "public_key");
+    memset(&cfg, 0, sizeof cfg);
+    cfg.product_id = "prod_test"; cfg.public_keys = keys; cfg.public_key_count = 1; cfg.app_version = "1.0.0";
+    cfg.store_path = store; cfg.machine_id = "abc-123"; cfg.api_base = "http://127.0.0.1:9";
+    pp_buf_adds(&b, "{\"v\":1,\"license_key\":\"K\",\"instance_id\":\"inst-1\",\"payload\":"); pp_buf_json_string(&b, pj_str(f, "payload"));
+    pp_buf_adds(&b, ",\"signature\":"); pp_buf_json_string(&b, pj_str(f, "signature")); pp_buf_adds(&b, ",\"latest_seen\":null,\"beta\":false,\"beta_allowed\":null}");
+    put(store, b.s); pp_buf_free(&b);
+    p = purple_new(&cfg, err, sizeof err);
+    purple_test_set_now(p, pp_parse_time("2026-12-05T00:00:00Z"));
+    s = purple_status(p);
+    CHECK(s.valid, "features reply is valid (%s)", purple_reason_name(s.reason));
+    CHECK(purple_has_feature(&s, "export_pdf") && purple_has_feature(&s, "team_sync"), "has the tier's features");
+    CHECK(!purple_has_feature(&s, "sso") && !purple_has_feature(&s, "EXPORT_PDF"), "not other features");
+    CHECK(purple_features(&s, out, sizeof out) == 20 && !strcmp(out, "export_pdf\nteam_sync"), "features lists them (%s)", out);
+    CHECK(purple_features(&s, out, 5) == -1, "too small a buffer says so");
+    s.valid = 0;
+    CHECK(!purple_has_feature(&s, "export_pdf"), "no features when the license isn't valid");
+    purple_free(p);
+    remove(store);
+    pj_free(v);
+    free(text);
+}
+
 static void protected_vector(const char *dir) {
     char path[1024], out[512], *text, *bad;
     pj *v;
@@ -378,6 +417,7 @@ int main(int argc, char **argv) {
     shared_vectors(dir);
     protected_vector(dir);
     large_vector(dir);
+    features_vector(dir);
     managed();
     if (fixture) live(fixture);
     if (getenv("PURPLE_PROTECTED")) protected_live(getenv("PURPLE_PROTECTED"));

@@ -46,6 +46,9 @@ public:
 	FString ProtectedValue(const FString& Name) const;
 
 	UFUNCTION(BlueprintPure, Category = "purple")
+	static bool HasFeature(const FPurpleState& State, const FString& Code);
+
+	UFUNCTION(BlueprintPure, Category = "purple")
 	bool IsConfigured() const;
 
 	/** Check with purple, or from the saved reply when purple can't be reached. At launch. */

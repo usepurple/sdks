@@ -40,6 +40,23 @@ final class PurpleTests: XCTestCase {
         XCTAssertFalse(Purple.verifySignature(payload: sig["payload"]!, signature: sig["signature"]!, publicKeys: [sig["other_public_key"]!]))
     }
 
+    func testFeatures() throws {
+        let f = v["features"] as! [String: Any]
+        let store = MemoryStore()
+        let saved: [String: Any] = ["v": 1, "license_key": "K", "instance_id": "inst-1", "payload": f["payload"] as! String, "signature": f["signature"] as! String,
+                                    "latest_seen": NSNull(), "beta": false, "beta_allowed": NSNull()]
+        store.write(try JSONSerialization.data(withJSONObject: saved))
+        func mk(_ product: String) throws -> Purple {
+            try Purple(productId: product, publicKeys: [f["public_key"] as! String], appVersion: "1.0.0", apiBase: URL(string: "http://127.0.0.1:9")!,
+                       store: store, now: { Purple.date("2026-12-05T00:00:00Z")! }, machineId: "abc-123")
+        }
+        let p = try mk("prod_test")
+        XCTAssertEqual(p.features(), f["has"] as! [String])
+        for c in f["has"] as! [String] { XCTAssertTrue(p.hasFeature(c)) }
+        for c in f["has_not"] as! [String] { XCTAssertFalse(p.hasFeature(c)) }
+        XCTAssertFalse(try mk("prod_other").hasFeature("export_pdf"))
+    }
+
     func testOfflineDecisions() throws {
         let store = MemoryStore()
         let saved: [String: Any] = ["v": 1, "license_key": "K", "instance_id": "inst-1", "payload": sig["payload"]!, "signature": sig["signature"]!,

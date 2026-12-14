@@ -98,6 +98,9 @@ struct PURPLE_API FPurpleState
 	/** The whole signed reply, as JSON. */
 	UPROPERTY(BlueprintReadOnly, Category = "purple")
 	FString LicenseJson;
+
+	UPROPERTY(BlueprintReadOnly, Category = "purple")
+	TArray<FString> Features;
 };
 
 USTRUCT(BlueprintType, meta = (ToolTip = "The answer to Check For Updates."))

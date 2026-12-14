@@ -43,6 +43,18 @@ char value[1024];
 if (purple_protected_value(p, "presets_key", value, sizeof value) > 0) { /* use it */ }
 ```
 
+## Features per tier
+
+Features a key unlocks, set per tier in purple (each product's Features) plus any extras on a license. True only
+while the license is valid and includes the code, offline too. Codes are matched exactly. `purple_features` writes every code, one per line, and returns -1 if the
+buffer is too small.
+
+```c
+if (purple_has_feature(p, "export_pdf")) show_export_button();
+char codes[1024];
+long n = purple_features(p, codes, sizeof codes);
+```
+
 ## Tamper checks
 
 Each activation and check also says whether this app's code signature is intact and who signed it, so purple can spot

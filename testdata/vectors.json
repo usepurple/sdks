@@ -36,5 +36,47 @@
     "checked_at": "2026-12-01T12:00:00.000Z",
     "valid_until": "2026-12-15T12:00:00.000Z",
     "test_mode": false
+  },
+  "features": {
+    "public_key": "nEmgdR4QecjaMsHZdK3tjdBlX+lEuaJEynAgq/6NJvI=",
+    "payload": "eyJsaWNlbnNlX2lkIjoibGljX3Rlc3QiLCJwcm9kdWN0X2lkIjoicHJvZF90ZXN0IiwidGllcl9pZCI6InRpZXJfdGVzdCIsInRpZXIiOiJTdGFuZGFyZCIsImZlYXR1cmVzIjpbImV4cG9ydF9wZGYiLCJ0ZWFtX3N5bmMiXSwic3RhdHVzIjoiYWN0aXZlIiwidmFsaWQiOnRydWUsImluc3RhbmNlX2lkIjoiaW5zdC0xIiwiZGV2aWNlIjoiYmMxYTA4NzU2YWViMDgyNjE5M2IwMjM4ZDBiZDgxZjk1ZmI2ZjZmNWJmMzkzYzJmOWViYTYzYzRiNjNjMGY0OSIsImFjdGl2YXRpb25fbGltaXQiOjIsImFjdGl2YXRpb25fdXNhZ2UiOjEsInJlZ2lzdGVyZWQiOmZhbHNlLCJyZWdpc3RyYXRpb25fcmVxdWlyZWQiOmZhbHNlLCJleHBpcmVzX2F0IjpudWxsLCJzdWJzY3JpcHRpb25fc3RhdHVzIjpudWxsLCJwYWlkX3Rocm91Z2giOm51bGwsInZlcnNpb25fbWFqb3IiOm51bGwsImtlZXBfdmVyc2lvbnNfcmVsZWFzZWRfYmVmb3JlIjpudWxsLCJsYXVuY2hfbGltaXQiOm51bGwsImxhdW5jaGVzX3VzZWQiOjAsImxhdW5jaGVzX2xlZnQiOm51bGwsImNoZWNrZWRfYXQiOiIyMDI2LTEyLTAxVDEyOjAwOjAwLjAwMFoiLCJ2YWxpZF91bnRpbCI6IjIwMjYtMTItMTVUMTI6MDA6MDAuMDAwWiIsInRlc3RfbW9kZSI6ZmFsc2V9",
+    "signature": "DpbAeWX_0cDyLBcbd76q1qfttuNr_jadJd5T0PmNEAPqRgAnLefyWmRaBn5Ajm_izy2ccUw2V7LUeh7xF_V7Cg",
+    "license": {
+      "license_id": "lic_test",
+      "product_id": "prod_test",
+      "tier_id": "tier_test",
+      "tier": "Standard",
+      "features": [
+        "export_pdf",
+        "team_sync"
+      ],
+      "status": "active",
+      "valid": true,
+      "instance_id": "inst-1",
+      "device": "bc1a08756aeb0826193b0238d0bd81f95fb6f6f5bf393c2f9eba63c4b63c0f49",
+      "activation_limit": 2,
+      "activation_usage": 1,
+      "registered": false,
+      "registration_required": false,
+      "expires_at": null,
+      "subscription_status": null,
+      "paid_through": null,
+      "version_major": null,
+      "keep_versions_released_before": null,
+      "launch_limit": null,
+      "launches_used": 0,
+      "launches_left": null,
+      "checked_at": "2026-12-01T12:00:00.000Z",
+      "valid_until": "2026-12-15T12:00:00.000Z",
+      "test_mode": false
+    },
+    "has": [
+      "export_pdf",
+      "team_sync"
+    ],
+    "has_not": [
+      "sso",
+      "EXPORT_PDF"
+    ]
   }
 }

@@ -69,6 +69,16 @@ let presets_key = purple.protected_value("presets_key"); // None until a key is 
 let all = purple.protected_values();
 ```
 
+## Features per tier
+
+Features a key unlocks, set per tier in purple (each product's Features) plus any extras on a license. True only
+while the license is valid and includes the code, offline too. Codes are matched exactly.
+
+```rust
+if purple.has_feature("export_pdf") { show_export_button(); }
+let codes = purple.features();
+```
+
 ## Tamper checks
 
 Each activation and check also says whether this app's code signature is intact and who signed it, so purple can spot

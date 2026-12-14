@@ -40,6 +40,18 @@ test("shared vector: offline decisions", () => {
   const s = JSON.parse(store.read()); s.payload = V.signature.tampered_payload; store.write(JSON.stringify(s));
   assert.equal(mk("2026-12-17T00:00:00Z").status().reason, "bad_signature");
 });
+test("shared vector: features", () => {
+  const f = V.features;
+  assert.equal(verifySignature(f.payload, f.signature, [f.public_key]), true);
+  const store = new MemoryStore();
+  store.write(JSON.stringify({ v: 1, license_key: "K", instance_id: "inst-1", payload: f.payload, signature: f.signature, latest_seen: null, beta: false, beta_allowed: null }));
+  const mk = (productId) => new Purple({ productId, publicKeys: [f.public_key], appVersion: "1.0.0", store, machineId: "abc-123", now: () => new Date("2026-12-05T00:00:00Z") });
+  const p = mk("prod_test");
+  assert.deepEqual(p.features(), f.has);
+  for (const c of f.has) assert.equal(p.hasFeature(c), true);
+  for (const c of f.has_not) assert.equal(p.hasFeature(c), false);
+  assert.equal(mk("prod_other").hasFeature(f.has[0]), false, "no features when the license isn't valid");
+});
 test("offline checks refuse a reply without a usable valid_until", () => {
   const { publicKey, privateKey } = generateKeyPairSync("ed25519");
   const pub = Buffer.from(publicKey.export({ format: "jwk" }).x, "base64url").toString("base64");

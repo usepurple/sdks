@@ -47,6 +47,16 @@ let presetsKey = purple.protectedValue("presets_key") // nil until a key is acti
 let all = purple.protectedValues()
 ```
 
+## Features per tier
+
+Features a key unlocks, set per tier in purple (each product's Features) plus any extras on a license. True only
+while the license is valid and includes the code, offline too. Codes are matched exactly.
+
+```swift
+if purple.hasFeature("export_pdf") { showExportButton() }
+let codes = purple.features()
+```
+
 ## Tamper checks
 
 Each activation and check also says whether this app's code signature is intact and who signed it, so purple can spot

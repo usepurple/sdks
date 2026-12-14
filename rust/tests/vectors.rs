@@ -57,6 +57,25 @@ fn config_needs_a_key() {
 }
 
 #[test]
+fn features_vector() {
+    let v = vectors();
+    let f = &v["features"];
+    let key = f["public_key"].as_str().unwrap();
+    let saved = serde_json::json!({ "v": 1, "license_key": "K", "instance_id": "inst-1", "payload": f["payload"], "signature": f["signature"], "latest_seen": null, "beta": false, "beta_allowed": null }).to_string();
+    let mk = |product: &str| {
+        let store = MemoryStore::new();
+        store.write(&saved);
+        Purple::new(Config::new(product, [key.to_string()], "1.0.0").api_base("http://127.0.0.1:9").machine_id("abc-123").store(store).clock(|| at("2026-12-05"))).unwrap()
+    };
+    let p = mk("prod_test");
+    let has: Vec<String> = f["has"].as_array().unwrap().iter().map(|x| x.as_str().unwrap().to_string()).collect();
+    assert_eq!(p.features(), has);
+    for c in &has { assert!(p.has_feature(c)); }
+    for c in f["has_not"].as_array().unwrap() { assert!(!p.has_feature(c.as_str().unwrap())); }
+    assert!(!mk("prod_other").has_feature(&has[0]));
+}
+
+#[test]
 fn offline_decisions() {
     let v = vectors();
     let sig = &v["signature"];

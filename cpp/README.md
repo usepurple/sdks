@@ -89,6 +89,16 @@ sealed for that computer. A copy patched to say it's activated gets nothing to o
 if (auto presets_key = client.protected_value("presets_key")) { /* use *presets_key */ }
 ```
 
+## Features per tier
+
+Features a key unlocks, set per tier in purple (each product's Features) plus any extras on a license. True only
+while the license is valid and includes the code, offline too. Codes are matched exactly.
+
+```cpp
+if (state.has_feature("export_pdf")) show_export_button();
+for (const auto& code : state.features) log_feature(code);
+```
+
 ## Tamper checks
 
 Each activation and check also says whether this app's code signature is intact and who signed it, so purple can spot

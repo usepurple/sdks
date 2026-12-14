@@ -25,6 +25,15 @@ namespace UsePurple
         public string? ProductId => Json.Str(Raw, "product_id");
         public string? TierId => Json.Str(Raw, "tier_id");
         public string? Tier => Json.Str(Raw, "tier");
+        public IReadOnlyList<string> Features
+        {
+            get
+            {
+                var list = new List<string>();
+                if (Raw.TryGetValue("features", out var f) && f is List<object?> items) foreach (var x in items) if (x is string code) list.Add(code);
+                return list;
+            }
+        }
         /// <summary>active, inactive, expired or disabled.</summary>
         public string? Status => Json.Str(Raw, "status");
         public bool Valid => Json.True(Raw, "valid");
@@ -344,6 +353,18 @@ namespace UsePurple
 
         /// <summary>One protected value by name, or null.</summary>
         public string? ProtectedValue(string name) => ProtectedValues().TryGetValue(name, out var v) ? v : null;
+
+        public IReadOnlyList<string> Features()
+        {
+            var st = Status();
+            return st.Valid && st.License != null ? st.License.Features : new List<string>();
+        }
+
+        public bool HasFeature(string code)
+        {
+            foreach (var f in Features()) if (f == code) return true;
+            return false;
+        }
 
         static byte[]? FromBase64(string s)
         {
