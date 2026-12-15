@@ -5,6 +5,7 @@ target/
 dist/
 node_modules/
 bin/
+!/cli/bin/
 obj/
 .build/
 *.o
