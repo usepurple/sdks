@@ -246,7 +246,7 @@ async function clearSlot(api, release, platform, arch, replace, log) {
 }
 
 export async function release(o, { log = console.log, fetchImpl } = {}) {
-  if (!o.apiKey) throw new Error("Set PURPLE_API_KEY to an API key from Settings, Developers, API keys.");
+  if (!o.apiKey) throw new Error("Set PURPLE_API_KEY to an API key. Make one in purple: open Developers and press Create API key.");
   if (!o.product) throw new Error("Say which product with --product (its ID is on the product's page).");
   if (!o.version) throw new Error("Give the version, like: purple release 2.4.1 --product prd_...");
   if (!["stable", "beta"].includes(o.channel)) throw new Error("The channel is stable or beta.");

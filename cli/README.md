@@ -53,6 +53,6 @@ architecture. Name them yourself when a file name doesn't say:
 
 For Sparkle, add `ed_signature=...` to a Mac file's spec.
 
-Use an API key from Settings, Developers, API keys.
+Use an API key from purple: open Developers and press Create API key.
 
 Guide: [usepurple.dev/docs/guides/ci-uploads](https://usepurple.dev/docs/guides/ci-uploads/).

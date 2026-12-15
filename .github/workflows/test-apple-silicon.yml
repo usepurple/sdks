@@ -1,0 +1,34 @@
+name: Tests on Apple silicon
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: apple-silicon-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  mac:
+    name: mac (Apple silicon)
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - name: Swift
+        working-directory: swift
+        run: swift test
+      - name: C
+        working-directory: c
+        run: make test
+      - name: C++
+        working-directory: cpp
+        run: |
+          cmake -S . -B build -DCMAKE_CXX_FLAGS="-Wall -Wextra -pedantic-errors -Werror"
+          cmake --build build
+          ./build/purple_cpp_test ../testdata
+
