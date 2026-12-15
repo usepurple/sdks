@@ -3,7 +3,7 @@
 use serde_json::Value;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use usepurple::{device_id_for, verify_signature, vm_classify, Config, MemoryStore, Purple, Reason, Store};
+use usepurple::{compare_versions, device_id_for, verify_signature, vm_classify, Config, MemoryStore, Purple, Reason, Store};
 
 fn vectors() -> Value {
     serde_json::from_str(&std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../testdata/vectors.json")).unwrap()).unwrap()
@@ -83,6 +83,15 @@ fn vm_vector() {
         assert_eq!(got, c["vm"].as_str().unwrap(), "{c}");
     }
     assert_eq!(Reason::VmLimit.as_str(), "vm_limit");
+}
+
+#[test]
+fn versions_vector() {
+    let v = vectors();
+    for c in v["versions"]["cases"].as_array().unwrap() {
+        let got = compare_versions(c["a"].as_str().unwrap(), c["b"].as_str().unwrap()) as i64;
+        assert_eq!(got, c["result"].as_i64().unwrap(), "{c}");
+    }
 }
 
 #[test]

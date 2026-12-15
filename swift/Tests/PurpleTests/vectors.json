@@ -262,5 +262,100 @@
         "vm": ""
       }
     ]
+  },
+  "versions": {
+    "note": "compare(a, b) gives -1 when a is older, 0 when they are the same version and 1 when a is newer. An update is offered only when its version compares newer than the installed one.",
+    "cases": [
+      {
+        "a": "1.0.1",
+        "b": "1.0.1",
+        "result": 0
+      },
+      {
+        "a": "1.0",
+        "b": "1.0.0",
+        "result": 0
+      },
+      {
+        "a": "v1.0.1",
+        "b": "1.0.1",
+        "result": 0
+      },
+      {
+        "a": " 1.2.0 ",
+        "b": "1.2",
+        "result": 0
+      },
+      {
+        "a": "1.01",
+        "b": "1.1",
+        "result": 0
+      },
+      {
+        "a": "1.0.1",
+        "b": "1.0.0",
+        "result": 1
+      },
+      {
+        "a": "1.0.0",
+        "b": "1.0.1",
+        "result": -1
+      },
+      {
+        "a": "1.10",
+        "b": "1.9",
+        "result": 1
+      },
+      {
+        "a": "1.0.2",
+        "b": "1.0.10",
+        "result": -1
+      },
+      {
+        "a": "2.0.0",
+        "b": "1.99.99",
+        "result": 1
+      },
+      {
+        "a": "1.2.3.4",
+        "b": "1.2.3",
+        "result": 1
+      },
+      {
+        "a": "2.0.0",
+        "b": "2.0.0-beta.3",
+        "result": 1
+      },
+      {
+        "a": "2.0.0-beta.3",
+        "b": "2.0.0",
+        "result": -1
+      },
+      {
+        "a": "2.0.0-beta.3",
+        "b": "2.0.0-beta.10",
+        "result": -1
+      },
+      {
+        "a": "2.0.0-beta",
+        "b": "2.0.0-beta.1",
+        "result": -1
+      },
+      {
+        "a": "2.0.0-alpha.1",
+        "b": "2.0.0-beta.1",
+        "result": -1
+      },
+      {
+        "a": "2.1.0-beta.1",
+        "b": "2.0.0",
+        "result": 1
+      },
+      {
+        "a": "1.0.0-rc.1",
+        "b": "1.0.0-rc.1",
+        "result": 0
+      }
+    ]
   }
 }

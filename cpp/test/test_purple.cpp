@@ -57,6 +57,10 @@ int main(int argc, char **argv) {
         CHECK(purple::reason_name(purple::Reason::VmLimit) == "vm_limit" && purple::reason_name(purple::Reason::Tampered) == "tampered", "vm_limit and tampered reason names");
         CHECK(!c.deactivate() && !c.check_for_updates().ok, "broken client calls");
     }
+    CHECK(purple::compare_versions("1.0.1", "1.0.1") == 0 && purple::compare_versions("1.0", "1.0.0") == 0 && purple::compare_versions("v1.0.1", "1.0.1") == 0,
+          "the same version compares equal");
+    CHECK(purple::compare_versions("1.10", "1.9") == 1 && purple::compare_versions("2.0.0-beta.3", "2.0.0") == -1 && purple::compare_versions("2.0.0-beta.10", "2.0.0-beta.3") == 1,
+          "newer and older versions compare by number");
 
     // Business deployment: a key IT set, from the environment or the file next to the saved state.
     {

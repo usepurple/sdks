@@ -43,17 +43,19 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v5
-      - name: Make the release, with the Unreal plugin and the WordPress library attached
+      - name: Make the release, with the Unreal plugin, the WordPress library and Licensing by purple attached
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ github.ref_name }}
         run: |
           zip_name="purple-unreal-$VERSION.zip"
           wp_zip="purple-wordpress-$VERSION.zip"
+          plugin_zip="licensing-by-purple-$VERSION.zip"
           (cd unreal && zip -qr "$RUNNER_TEMP/$zip_name" Purple)
           (cd wordpress && zip -qr "$RUNNER_TEMP/$wp_zip" purple)
+          sh wordpress/build-plugin.sh "$RUNNER_TEMP/$plugin_zip"
           if gh release view "$VERSION" > /dev/null 2>&1; then
-            gh release upload "$VERSION" "$RUNNER_TEMP/$zip_name" "$RUNNER_TEMP/$wp_zip" --clobber
+            gh release upload "$VERSION" "$RUNNER_TEMP/$zip_name" "$RUNNER_TEMP/$wp_zip" "$RUNNER_TEMP/$plugin_zip" --clobber
           else
             printf '%s\n' \
               "The purple SDKs, version $VERSION." \
@@ -70,10 +72,11 @@ jobs:
               "- Unity: Package Manager, https://github.com/usepurple/sdks.git?path=unity#$VERSION" \
               "- Unreal Engine: unzip $zip_name into your project's Plugins folder" \
               "- WordPress: composer require usepurple/wordpress:$VERSION, or unzip $wp_zip into your plugin or theme" \
+              "- Licensing by purple: upload $plugin_zip on a site's Plugins screen to set up licensing from Settings" \
               "- C and C++: the source below, or CMake find_package(purple)" \
               "" \
               "Docs: https://usepurple.dev/docs/" > "$RUNNER_TEMP/notes.md"
-            gh release create "$VERSION" --verify-tag --title "$VERSION" --notes-file "$RUNNER_TEMP/notes.md" "$RUNNER_TEMP/$zip_name" "$RUNNER_TEMP/$wp_zip"
+            gh release create "$VERSION" --verify-tag --title "$VERSION" --notes-file "$RUNNER_TEMP/notes.md" "$RUNNER_TEMP/$zip_name" "$RUNNER_TEMP/$wp_zip" "$RUNNER_TEMP/$plugin_zip"
           fi
 
   npm:

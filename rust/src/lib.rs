@@ -606,6 +606,47 @@ const VM_PATTERNS: [(&[&str], &str); 15] = [
     (&[" goldfish ", " ranchu ", " sdk gphone"], "android_emulator"),
 ];
 
+pub fn compare_versions(a: &str, b: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    fn split(v: &str) -> (Vec<String>, Option<Vec<String>>) {
+        let t = v.trim();
+        let t = t.strip_prefix('v').or_else(|| t.strip_prefix('V')).unwrap_or(t);
+        let (main, pre) = match t.split_once('-') { Some((m, p)) => (m, p), None => (t, "") };
+        let main = main.split(['.', '+', '_']).map(|x| x.trim().to_string()).collect();
+        (main, if pre.is_empty() { None } else { Some(pre.split('.').map(str::to_string).collect()) })
+    }
+    fn part(x: &str, y: &str) -> Ordering {
+        let digits = |s: &str| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit());
+        match (digits(x), digits(y)) {
+            (true, true) => {
+                let (x, y) = (x.trim_start_matches('0'), y.trim_start_matches('0'));
+                x.len().cmp(&y.len()).then_with(|| x.cmp(y))
+            }
+            (true, false) => Ordering::Greater,
+            (false, true) => Ordering::Less,
+            (false, false) => x.cmp(y),
+        }
+    }
+    let ((am, ap), (bm, bp)) = (split(a), split(b));
+    for i in 0..am.len().max(bm.len()) {
+        let d = part(am.get(i).map_or("0", String::as_str), bm.get(i).map_or("0", String::as_str));
+        if d != Ordering::Equal { return d; }
+    }
+    match (ap, bp) {
+        (None, None) => Ordering::Equal,
+        (None, Some(_)) => Ordering::Greater,
+        (Some(_), None) => Ordering::Less,
+        (Some(ap), Some(bp)) => {
+            for i in 0..ap.len().max(bp.len()) {
+                let (Some(x), Some(y)) = (ap.get(i), bp.get(i)) else { return if ap.len() <= i { Ordering::Less } else { Ordering::Greater } };
+                let d = part(x, y);
+                if d != Ordering::Equal { return d; }
+            }
+            Ordering::Equal
+        }
+    }
+}
+
 pub fn vm_classify(vendor: &str, product: &str, hypervisor: bool) -> String {
     let cleaned: String = format!("{vendor} {product}").to_lowercase().chars().map(|c| if c.is_ascii_lowercase() || c.is_ascii_digit() { c } else { ' ' }).collect();
     let text = format!(" {} ", cleaned.split_whitespace().collect::<Vec<_>>().join(" "));
@@ -1306,11 +1347,13 @@ impl Purple {
                 min_os: s(f, "min_os"),
             }),
         });
+        let newer = |v: &str| compare_versions(v, &c.app_version) == std::cmp::Ordering::Greater;
+        let update = update.filter(|u| newer(&u.version));
         let blocked = j.get("blocked").and_then(Value::as_object).map(|b| Blocked {
             version: s(b, "version").unwrap_or_default(), reason: s(b, "reason").unwrap_or_default(), message: s(b, "message").unwrap_or_default(),
-        });
+        }).filter(|b| newer(&b.version));
         UpdateCheck {
-            available: j.get("update_available") == Some(&Value::Bool(true)),
+            available: j.get("update_available") == Some(&Value::Bool(true)) && update.is_some(),
             update,
             channel: if s(&j, "channel").as_deref() == Some("beta") { "beta".into() } else { "stable".into() },
             beta_allowed: allowed,

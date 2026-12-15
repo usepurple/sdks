@@ -1464,7 +1464,114 @@ purple_update purple_check_for_updates(purple_t *p, int beta, const char *platfo
         if (b && b->type == PJ_OBJECT) { copy(u.blocked_version, sizeof u.blocked_version, pj_str(b, "version")); copy(u.blocked_message, sizeof u.blocked_message, pj_str(b, "message")); }
     }
     pj_free(j); saved_free(&s);
+    pp_only_newer(&u, p->app_version);
     return u;
+}
+
+static int ver_digits(const char *s, size_t n) {
+    size_t i;
+    if (!n) return 0;
+    for (i = 0; i < n; i++) if (s[i] < '0' || s[i] > '9') return 0;
+    return 1;
+}
+
+static int ver_part(const char *x, size_t xn, const char *y, size_t yn) {
+    int xd = ver_digits(x, xn), yd = ver_digits(y, yn), d;
+    size_t m;
+    if (xd && yd) {
+        while (xn && *x == '0') { x++; xn--; }
+        while (yn && *y == '0') { y++; yn--; }
+        if (xn != yn) return xn < yn ? -1 : 1;
+        d = xn ? memcmp(x, y, xn) : 0;
+        return d < 0 ? -1 : d > 0 ? 1 : 0;
+    }
+    if (xd != yd) return xd ? 1 : -1;
+    m = xn < yn ? xn : yn;
+    d = m ? memcmp(x, y, m) : 0;
+    if (d) return d < 0 ? -1 : 1;
+    return xn == yn ? 0 : xn < yn ? -1 : 1;
+}
+
+static int ver_field(const char *s, size_t n, const char *seps, size_t want, const char **out, size_t *out_n) {
+    size_t i, start = 0, at = 0;
+    for (i = 0; i <= n; i++) {
+        if (i == n || strchr(seps, s[i])) {
+            if (at == want) {
+                const char *a = s + start;
+                size_t len = i - start;
+                if (seps[1]) {
+                    while (len && (*a == ' ' || *a == '\t' || *a == '\n' || *a == '\r')) { a++; len--; }
+                    while (len && (a[len - 1] == ' ' || a[len - 1] == '\t' || a[len - 1] == '\n' || a[len - 1] == '\r')) len--;
+                }
+                *out = a; *out_n = len;
+                return 1;
+            }
+            at++;
+            start = i + 1;
+        }
+    }
+    return 0;
+}
+
+static size_t ver_count(const char *s, size_t n, const char *seps) {
+    size_t i, c = 1;
+    for (i = 0; i < n; i++) if (strchr(seps, s[i])) c++;
+    return c;
+}
+
+static void ver_split(const char *v, const char **main, size_t *main_n, const char **pre, size_t *pre_n) {
+    const char *a = v ? v : "", *dash;
+    size_t n;
+    while (*a == ' ' || *a == '\t' || *a == '\n' || *a == '\r') a++;
+    n = strlen(a);
+    while (n && (a[n - 1] == ' ' || a[n - 1] == '\t' || a[n - 1] == '\n' || a[n - 1] == '\r')) n--;
+    if (n && (*a == 'v' || *a == 'V')) { a++; n--; }
+    dash = memchr(a, '-', n);
+    *main = a;
+    *main_n = dash ? (size_t)(dash - a) : n;
+    *pre = dash ? dash + 1 : a + n;
+    *pre_n = dash ? n - *main_n - 1 : 0;
+}
+
+int purple_compare_versions(const char *a, const char *b) {
+    const char *am, *ap, *bm, *bp, *x, *y;
+    size_t amn, apn, bmn, bpn, xn, yn, i, na, nb;
+    int d;
+    ver_split(a, &am, &amn, &ap, &apn);
+    ver_split(b, &bm, &bmn, &bp, &bpn);
+    na = ver_count(am, amn, ".+_");
+    nb = ver_count(bm, bmn, ".+_");
+    for (i = 0; i < na || i < nb; i++) {
+        if (!ver_field(am, amn, ".+_", i, &x, &xn)) { x = "0"; xn = 1; }
+        if (!ver_field(bm, bmn, ".+_", i, &y, &yn)) { y = "0"; yn = 1; }
+        if ((d = ver_part(x, xn, y, yn)) != 0) return d;
+    }
+    if (!apn && !bpn) return 0;
+    if (!apn) return 1;
+    if (!bpn) return -1;
+    na = ver_count(ap, apn, ".");
+    nb = ver_count(bp, bpn, ".");
+    for (i = 0; i < na || i < nb; i++) {
+        if (i >= na) return -1;
+        if (i >= nb) return 1;
+        ver_field(ap, apn, ".", i, &x, &xn);
+        ver_field(bp, bpn, ".", i, &y, &yn);
+        if ((d = ver_part(x, xn, y, yn)) != 0) return d;
+    }
+    return 0;
+}
+
+void pp_only_newer(purple_update *u, const char *installed) {
+    if (u->version[0] && purple_compare_versions(u->version, installed) <= 0) {
+        free(u->notes); free(u->notes_html);
+        u->notes = u->notes_html = NULL;
+        u->version[0] = u->build[0] = u->released_at[0] = u->install[0] = u->page_url[0] = 0;
+        u->url[0] = u->filename[0] = u->sha256[0] = u->ed_signature[0] = 0;
+        u->size = 0;
+        u->critical = 0;
+    }
+    if (!u->version[0]) u->available = 0;
+    if (u->blocked_version[0] && purple_compare_versions(u->blocked_version, installed) <= 0) u->blocked_version[0] = u->blocked_message[0] = 0;
 }
 
 void purple_update_free(purple_update *u) { if (!u) return; free(u->notes); free(u->notes_html); u->notes = u->notes_html = NULL; }

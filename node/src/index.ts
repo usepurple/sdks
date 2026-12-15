@@ -18,7 +18,7 @@ import { managedLicenseKey, proxyFetch, proxyFor } from "./business.js";
 
 export { managedLicenseKey, proxyFor } from "./business.js";
 
-export const VERSION = "1.1.0";
+export const VERSION = "1.2.0";
 const BAD_KEY = "purple: a public key isn't a purple signing key. Copy it again from Settings, Developers, Signing keys.";
 const DEFAULT_API = "https://api.usepurple.dev";
 const DAY = 86_400_000;
@@ -259,6 +259,38 @@ const b64urlToBuf = (s: string) => Buffer.from(s.replace(/-/g, "+").replace(/_/g
 const KEPT_REFUSALS: string[] = ["disabled", "expired", "wrong_version", "no_launches", "tampered", "vm_limit"];
 
 /** True if `signature` (base64url) is a valid Ed25519 signature of `payload` by one of `publicKeys` (base64, raw 32 bytes). */
+export function compareVersions(a: string, b: string): number {
+  const split = (v: string) => {
+    const t = String(v).trim().replace(/^v/i, "");
+    const at = t.indexOf("-");
+    const main = at < 0 ? t : t.slice(0, at);
+    const pre = at < 0 ? "" : t.slice(at + 1);
+    return { main: main.split(/[.+_]/).map((x) => x.trim()), pre: pre ? pre.split(".") : null };
+  };
+  const part = (x: string | undefined, y: string | undefined) => {
+    const xs = x ?? "0", ys = y ?? "0";
+    const xn = /^\d+$/.test(xs), yn = /^\d+$/.test(ys);
+    if (xn && yn) {
+      const xt = xs.replace(/^0+/, ""), yt = ys.replace(/^0+/, "");
+      if (xt.length !== yt.length) return xt.length < yt.length ? -1 : 1;
+      return xt < yt ? -1 : xt > yt ? 1 : 0;
+    }
+    if (xn !== yn) return xn ? 1 : -1;
+    return xs < ys ? -1 : xs > ys ? 1 : 0;
+  };
+  const pa = split(a), pb = split(b);
+  for (let i = 0; i < Math.max(pa.main.length, pb.main.length); i++) { const d = part(pa.main[i], pb.main[i]); if (d) return d; }
+  if (!pa.pre && !pb.pre) return 0;
+  if (!pa.pre) return 1;
+  if (!pb.pre) return -1;
+  for (let i = 0; i < Math.max(pa.pre.length, pb.pre.length); i++) {
+    if (pa.pre[i] === undefined) return -1;
+    if (pb.pre[i] === undefined) return 1;
+    const d = part(pa.pre[i], pb.pre[i]); if (d) return d;
+  }
+  return 0;
+}
+
 export function verifySignature(payload: string, signature: string, publicKeys: string[]): boolean {
   const sig = b64urlToBuf(signature);
   if (sig.length !== 64) return false;
@@ -793,13 +825,16 @@ export class Purple {
     if (s.beta_allowed !== allowed) { const t = this.load(); t.beta_allowed = allowed; this.save(t); }
     const l = j.latest as Record<string, unknown> | null;
     const f = l?.file as Record<string, unknown> | null | undefined;
-    const update: Update | null = l ? {
+    const parsed: Update | null = l ? {
       version: String(l.version), build: (l.build as string) ?? null, channel: l.channel === "beta" ? "beta" : "stable", releasedAt: String(l.released_at),
       notes: String(l.notes ?? ""), notesHtml: String(l.notes_html ?? ""), install: l.install === "manual" ? "manual" : "in_app", pageUrl: (l.page_url as string) ?? null,
       critical: l.critical === true,
       file: f ? { url: String(f.url), filename: String(f.filename), size: Number(f.size), sha256: String(f.sha256), edSignature: (f.ed_signature as string) ?? null, platform: (f.platform as string) ?? null, arch: (f.arch as string) ?? null, minOs: (f.min_os as string) ?? null } : null,
     } : null;
-    return { available: j.update_available === true, update, channel: j.channel === "beta" ? "beta" : "stable", betaAllowed: allowed, blocked: (j.blocked as UpdateCheck["blocked"]) ?? null, error: null };
+    const update = parsed && compareVersions(parsed.version, this.options.appVersion) > 0 ? parsed : null;
+    const shut = (j.blocked as UpdateCheck["blocked"]) ?? null;
+    const blocked = shut && compareVersions(String(shut.version), this.options.appVersion) > 0 ? shut : null;
+    return { available: j.update_available === true && update !== null, update, channel: j.channel === "beta" ? "beta" : "stable", betaAllowed: allowed, blocked, error: null };
   }
 
   /** Download an update's file to `path`, checking its SHA-256. Throws if it doesn't match (the file is removed). */

@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { open, readdir, readFile, stat, appendFile } from "node:fs/promises";
 import path from "node:path";
 
-export const VERSION = "1.1.0";
+export const VERSION = "1.2.0";
 export const DEFAULT_BASE = "https://api.usepurple.dev";
 
 const HELP = `purple ${VERSION}

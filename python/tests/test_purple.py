@@ -78,6 +78,22 @@ class Vectors(unittest.TestCase):
             self.assertEqual(usepurple.vm_classify(c["vendor"], c["product"], c["hypervisor"]), c["vm"], c)
         self.assertEqual(Reason("vm_limit"), Reason.VM_LIMIT)
 
+    def test_versions(self):
+        for c in V["versions"]["cases"]:
+            self.assertEqual(usepurple.compare_versions(c["a"], c["b"]), c["result"], c)
+
+    def test_installed_version_is_never_offered(self):
+        p = self.mk(MemoryStore())
+        for v, offered in [("1.0.0", False), ("1.0", False), ("v1.0.0", False), ("0.9.9", False), ("1.0.0-beta.1", False), ("1.0.1", True)]:
+            reply = {"update_available": True, "channel": "stable", "beta_allowed": False,
+                     "latest": {"version": v, "channel": "stable", "released_at": "2026-12-01T00:00:00Z", "install": "in_app", "file": None},
+                     "blocked": {"version": v, "reason": "renew", "message": "Renew to get it."}}
+            p._request = lambda method, url, body=None, reply=reply: (200, reply)
+            u = p.check_for_updates(platform="linux", arch="x64")
+            self.assertEqual(u.available, offered, v)
+            self.assertEqual(u.update is not None, offered, v)
+            self.assertEqual(u.blocked is not None, offered, v)
+
     def test_usage(self):
         u = V["usage"]
         st = MemoryStore()

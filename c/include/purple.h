@@ -25,7 +25,7 @@
 extern "C" {
 #endif
 
-#define PURPLE_SDK_VERSION "1.1.0"
+#define PURPLE_SDK_VERSION "1.2.0"
 
 typedef struct purple_handle purple_t;  /* the tag isn't "purple", so C++ code can have namespace purple */
 
@@ -196,6 +196,7 @@ int purple_beta_allowed(purple_t *p);
 
 /* beta: 1 or 0, or -1 to use the saved toggle. platform/arch: NULL to use this build's. */
 purple_update purple_check_for_updates(purple_t *p, int beta, const char *platform, const char *arch);
+int purple_compare_versions(const char *a, const char *b);
 void purple_update_free(purple_update *u);
 /* Downloads the update's file to path and checks its SHA-256 (the file is deleted if it doesn't match). 1 on success. */
 int purple_download_update(purple_t *p, const purple_update *u, const char *path, char *err, size_t err_len);

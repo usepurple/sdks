@@ -6,7 +6,8 @@ Updates screen. PHP 7.4+ and WordPress 5.6+. No other dependencies. MIT licensed
 
 ## Add it to your plugin
 
-Copy the `purple` folder into your plugin and register your product when the plugin loads:
+[Download the library](https://usepurple.dev/download/purple-wordpress.zip), copy its `purple` folder into your plugin and
+register your product when the plugin loads:
 
 ```php
 require_once __DIR__ . '/purple/purple.php';
@@ -70,6 +71,21 @@ updates show for the theme.
 | `network` | Multisite: one license for the whole network. On by default when the plugin is network-activated. |
 | `capability` | Who can manage the license. Default `manage_options` (`manage_network_options` on a network). |
 | `api_base` | Your own domain from Settings, Domain, if you connected one. |
+| `auto_updates` | `true` turns on automatic updates for your plugin or theme when it's installed. Buyers can still turn them off, and that choice is kept. |
+| `icons` | The icon on the Updates screen, like `array( '2x' => $url, '1x' => $url )`. Left out, files in your plugin's `assets` folder are used: `icon.svg`, `icon-256x256.png` and `icon-128x128.png`. `false` shows none. |
+| `banners` | The banner under View details, like `array( 'high' => $url, 'low' => $url )`. Left out, `banner-1544x500.png` and `banner-772x250.png` in `assets` are used. `false` shows none. |
+
+## Licensing by purple
+
+[Licensing by purple](https://usepurple.dev/download/licensing-by-purple.zip) is the same library as a plugin you
+install from the Plugins screen. It adds Settings, Licensing by purple, where you pick a plugin or theme on the site and
+enter the product ID, public key and server address. The license page then shows on that settings page, and updates
+come from purple, with no change to the plugin's code. `PURPLE_PRODUCT_ID`, `PURPLE_PUBLIC_KEY` and `PURPLE_API_BASE` in
+`wp-config.php` win over the page and show as read-only there. A plugin that registers itself in code keeps its own
+settings, and the page says so.
+
+Use it on sites you run, to try purple, or for a plugin you can't change. To sell a plugin, build the library in, since
+your buyers' sites won't have Licensing by purple and only your code can turn paid features on and off.
 
 ## Reading the license
 

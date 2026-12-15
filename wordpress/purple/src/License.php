@@ -58,6 +58,9 @@ final class License {
 				'key_constant' => null,
 				'capability'   => null,
 				'timeout'      => 10,
+				'icons'        => null,
+				'banners'      => null,
+				'auto_updates' => false,
 			),
 			$options
 		);
@@ -250,9 +253,11 @@ final class License {
 		if ( $this->o['updates'] ) {
 			if ( 'plugin' === $this->type ) {
 				add_filter( 'pre_set_site_transient_update_plugins', array( $this, 'plugin_updates' ) );
+				add_filter( 'site_transient_update_plugins', array( $this, 'listed_plugin' ) );
 				add_filter( 'plugins_api', array( $this, 'plugin_info' ), 10, 3 );
 			} else {
 				add_filter( 'pre_set_site_transient_update_themes', array( $this, 'theme_updates' ) );
+				add_filter( 'site_transient_update_themes', array( $this, 'listed_theme' ) );
 			}
 			add_filter( 'upgrader_pre_download', array( $this, 'pre_download' ), 10, 4 );
 			add_filter( 'upgrader_source_selection', array( $this, 'source_selection' ), 10, 4 );
@@ -270,11 +275,33 @@ final class License {
 		wp_clear_scheduled_hook( $this->hook_name( 'check' ) );
 	}
 
+	private function auto_update_item() {
+		return 'plugin' === $this->type ? $this->basename : $this->slug;
+	}
+
+	private function default_auto_updates() {
+		if ( ! $this->o['auto_updates'] || ! $this->o['updates'] ) {
+			return;
+		}
+		$done = $this->hook_name( 'auto_updates' );
+		if ( get_site_option( $done ) ) {
+			return;
+		}
+		$option = 'plugin' === $this->type ? 'auto_update_plugins' : 'auto_update_themes';
+		$items  = (array) get_site_option( $option, array() );
+		if ( ! in_array( $this->auto_update_item(), $items, true ) ) {
+			$items[] = $this->auto_update_item();
+			update_site_option( $option, $items );
+		}
+		update_site_option( $done, 1 );
+	}
+
 	public function scheduled_check() {
 		$this->check();
 	}
 
 	public function admin_init() {
+		$this->default_auto_updates();
 		if ( wp_doing_ajax() || '' === $this->managed_key() ) {
 			return;
 		}
@@ -524,7 +551,7 @@ final class License {
 
 	private function update_fingerprint() {
 		$saved = $this->client()->load();
-		return md5( $this->version . '|' . ( $saved['beta'] ? 'beta' : 'stable' ) . '|' . (string) $saved['license_key'] . '|' . (string) $saved['instance_id'] . '|' . get_bloginfo( 'version' ) );
+		return md5( $this->o['product_id'] . '|' . $this->client()->api_base() . '|' . $this->version . '|' . ( $saved['beta'] ? 'beta' : 'stable' ) . '|' . (string) $saved['license_key'] . '|' . (string) $saved['instance_id'] . '|' . get_bloginfo( 'version' ) );
 	}
 
 	public function forget_update() {
@@ -560,8 +587,24 @@ final class License {
 		return true;
 	}
 
-	private function offer( array $result ) {
-		if ( ! $result['available'] || empty( $result['update'] ) || version_compare( $result['update']['version'], $this->version, '<=' ) ) {
+	public function installed_version( $transient = null ) {
+		$key = 'plugin' === $this->type ? $this->basename : $this->slug;
+		if ( is_object( $transient ) && ! empty( $transient->checked[ $key ] ) ) {
+			return (string) $transient->checked[ $key ];
+		}
+		$file = 'plugin' === $this->type ? $this->file : trailingslashit( get_theme_root( $this->slug ) ) . $this->slug . '/style.css';
+		if ( is_file( $file ) ) {
+			$headers = get_file_data( $file, array( 'Version' => 'Version' ) );
+			if ( '' !== $headers['Version'] ) {
+				return $headers['Version'];
+			}
+		}
+		return $this->version;
+	}
+
+	private function offer( array $result, $installed = null ) {
+		$installed = null === $installed ? $this->installed_version() : $installed;
+		if ( empty( $result['available'] ) || empty( $result['update']['version'] ) || Client::compare_versions( $result['update']['version'], $installed ) <= 0 ) {
 			return null;
 		}
 		return $result['update'];
@@ -574,78 +617,126 @@ final class License {
 		return $update['file']['url'];
 	}
 
-	public function plugin_updates( $transient ) {
-		if ( ! is_object( $transient ) ) {
-			return $transient;
+	public function art( $kind ) {
+		if ( 'plugin' !== $this->type || ! in_array( $kind, array( 'icons', 'banners' ), true ) ) {
+			return array();
 		}
-		$update = $this->offer( $this->update_check( $this->forced_check() ) );
-		$item   = array(
+		$given = $this->o[ $kind ];
+		if ( is_array( $given ) ) {
+			return array_filter( array_map( 'strval', $given ) );
+		}
+		if ( false === $given || '.' === dirname( $this->basename ) ) {
+			return array();
+		}
+		$names = 'icons' === $kind
+			? array(
+				'svg' => array( 'icon.svg' ),
+				'2x'  => array( 'icon-256x256.png', 'icon-256x256.jpg' ),
+				'1x'  => array( 'icon-128x128.png', 'icon-128x128.jpg' ),
+			)
+			: array(
+				'high' => array( 'banner-1544x500.png', 'banner-1544x500.jpg' ),
+				'low'  => array( 'banner-772x250.png', 'banner-772x250.jpg' ),
+			);
+		$found = array();
+		foreach ( $names as $size => $files ) {
+			foreach ( $files as $file ) {
+				if ( is_file( dirname( $this->file ) . '/assets/' . $file ) ) {
+					$found[ $size ] = plugins_url( 'assets/' . $file, $this->file );
+					break;
+				}
+			}
+		}
+		return $found;
+	}
+
+	private function plugin_item( $update, $installed ) {
+		$item = array(
 			'id'           => $this->o['product_id'],
 			'slug'         => $this->slug,
 			'plugin'       => $this->basename,
-			'new_version'  => $update ? $update['version'] : $this->version,
+			'new_version'  => $update ? $update['version'] : $installed,
 			'url'          => $update && $update['page_url'] ? $update['page_url'] : '',
 			'package'      => $this->package( $update ),
-			'icons'        => array(),
-			'banners'      => array(),
+			'icons'        => $this->art( 'icons' ),
+			'banners'      => $this->art( 'banners' ),
+			'banners_rtl'  => array(),
 			'tested'       => '',
 			'requires'     => $update && $update['file'] && $update['file']['min_os'] ? $update['file']['min_os'] : '',
 			'requires_php' => '',
 		);
-		if ( $update ) {
-			if ( $update['critical'] ) {
-				$item['upgrade_notice'] = __( 'This update is required.', 'usepurple' );
-			}
-			if ( ! isset( $transient->response ) || ! is_array( $transient->response ) ) {
-				$transient->response = array();
-			}
-			$transient->response[ $this->basename ] = (object) $item;
-			if ( isset( $transient->no_update[ $this->basename ] ) ) {
-				unset( $transient->no_update[ $this->basename ] );
-			}
-		} else {
-			if ( ! isset( $transient->no_update ) || ! is_array( $transient->no_update ) ) {
-				$transient->no_update = array();
-			}
-			$transient->no_update[ $this->basename ] = (object) $item;
-			if ( isset( $transient->response[ $this->basename ] ) ) {
-				unset( $transient->response[ $this->basename ] );
-			}
+		if ( $update && $update['critical'] ) {
+			$item['upgrade_notice'] = __( 'This update is required.', 'usepurple' );
 		}
-		return $transient;
+		return (object) $item;
 	}
 
-	public function theme_updates( $transient ) {
-		if ( ! is_object( $transient ) ) {
-			return $transient;
-		}
-		$update = $this->offer( $this->update_check( $this->forced_check() ) );
-		$item   = array(
+	private function theme_item( $update, $installed ) {
+		return array(
 			'theme'        => $this->slug,
-			'new_version'  => $update ? $update['version'] : $this->version,
+			'new_version'  => $update ? $update['version'] : $installed,
 			'url'          => $update && $update['page_url'] ? $update['page_url'] : '',
 			'package'      => $this->package( $update ),
 			'requires'     => $update && $update['file'] && $update['file']['min_os'] ? $update['file']['min_os'] : '',
 			'requires_php' => '',
 		);
-		if ( $update ) {
-			if ( ! isset( $transient->response ) || ! is_array( $transient->response ) ) {
-				$transient->response = array();
-			}
-			$transient->response[ $this->slug ] = $item;
-			if ( isset( $transient->no_update[ $this->slug ] ) ) {
-				unset( $transient->no_update[ $this->slug ] );
-			}
-		} else {
-			if ( ! isset( $transient->no_update ) || ! is_array( $transient->no_update ) ) {
-				$transient->no_update = array();
-			}
-			$transient->no_update[ $this->slug ] = $item;
-			if ( isset( $transient->response[ $this->slug ] ) ) {
-				unset( $transient->response[ $this->slug ] );
-			}
+	}
+
+	private function place( $transient, $key, $item, $update ) {
+		$list  = $update ? 'response' : 'no_update';
+		$other = $update ? 'no_update' : 'response';
+		if ( ! isset( $transient->$list ) || ! is_array( $transient->$list ) ) {
+			$transient->$list = array();
+		}
+		$transient->{$list}[ $key ] = $item;
+		if ( isset( $transient->{$other}[ $key ] ) ) {
+			unset( $transient->{$other}[ $key ] );
 		}
 		return $transient;
+	}
+
+	private function refresh( $transient, $key, $fresh ) {
+		if ( ! is_object( $transient ) ) {
+			return $transient;
+		}
+		$installed = $this->installed_version( $transient );
+		$forced = $this->forced_check();
+		if ( $fresh || $forced ) {
+			$update = $this->offer( $this->update_check( $forced ), $installed );
+		} else {
+			$cached = $this->cached_update();
+			$update = $cached ? $this->offer( $cached, $installed ) : null;
+			if ( ! $update ) {
+				$listed = isset( $transient->response[ $key ] ) ? $transient->response[ $key ] : null;
+				if ( null === $listed && isset( $transient->no_update[ $key ] ) ) {
+					return $transient;
+				}
+				if ( null !== $listed ) {
+					$version = is_object( $listed ) ? $listed->new_version : ( isset( $listed['new_version'] ) ? $listed['new_version'] : '' );
+					if ( Client::compare_versions( (string) $version, $installed ) > 0 ) {
+						return $transient;
+					}
+				}
+			}
+		}
+		$item = 'plugin' === $this->type ? $this->plugin_item( $update, $installed ) : $this->theme_item( $update, $installed );
+		return $this->place( $transient, $key, $item, $update );
+	}
+
+	public function plugin_updates( $transient ) {
+		return $this->refresh( $transient, $this->basename, true );
+	}
+
+	public function theme_updates( $transient ) {
+		return $this->refresh( $transient, $this->slug, true );
+	}
+
+	public function listed_plugin( $transient ) {
+		return $this->refresh( $transient, $this->basename, false );
+	}
+
+	public function listed_theme( $transient ) {
+		return $this->refresh( $transient, $this->slug, false );
 	}
 
 	public function plugin_info( $result, $action, $args ) {
@@ -658,7 +749,7 @@ final class License {
 		return (object) array(
 			'name'          => $this->name,
 			'slug'          => $this->slug,
-			'version'       => $update ? $update['version'] : $this->version,
+			'version'       => $update ? $update['version'] : $this->installed_version(),
 			'homepage'      => $update && $update['page_url'] ? $update['page_url'] : '',
 			'requires'      => $update && $update['file'] && $update['file']['min_os'] ? $update['file']['min_os'] : '',
 			'last_updated'  => $update && $update['released_at'] ? $update['released_at'] : '',
@@ -666,7 +757,8 @@ final class License {
 			'sections'      => array(
 				'changelog' => '' !== $notes ? wp_kses_post( $notes ) : esc_html__( 'You have the newest version.', 'usepurple' ),
 			),
-			'banners'       => array(),
+			'banners'       => $this->art( 'banners' ),
+			'icons'         => $this->art( 'icons' ),
 		);
 	}
 

@@ -66,6 +66,28 @@ final class PurpleTests: XCTestCase {
         XCTAssertEqual(LicenseReason(rawValue: "vm_limit"), .vmLimit)
     }
 
+    func testVersions() throws {
+        let cases = (v["versions"] as! [String: Any])["cases"] as! [[String: Any]]
+        XCTAssertFalse(cases.isEmpty)
+        for c in cases {
+            XCTAssertEqual(Purple.compareVersions(c["a"] as! String, c["b"] as! String), c["result"] as! Int, "\(c)")
+        }
+    }
+
+    func testInstalledVersionIsNeverOffered() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [FakeUpdates.self]
+        let p = try Purple(productId: "prod_test", publicKeys: [sig["public_key"]!], appVersion: "1.0.0", apiBase: URL(string: "https://api.example.test")!,
+                           store: MemoryStore(), session: URLSession(configuration: config), machineId: "abc-123")
+        for (version, offered) in [("1.0.0", false), ("1.0", false), ("v1.0.0", false), ("0.9.9", false), ("1.0.0-beta.1", false), ("1.0.1", true)] {
+            FakeUpdates.latest = version
+            let u = await p.checkForUpdates(platform: "mac", arch: "arm64")
+            XCTAssertEqual(u.available, offered, version)
+            XCTAssertEqual(u.update != nil, offered, version)
+            XCTAssertEqual(u.blockedVersion != nil, offered, version)
+        }
+    }
+
     func testUsage() async throws {
         let u = v["usage"] as! [String: Any]
         let store = MemoryStore()
@@ -211,4 +233,21 @@ final class PurpleTests: XCTestCase {
         setenv("PURPLE_LICENSE_KEY", "PRPL-NOPE-NOPE-NOPE", 1)
         let b2 = await biz.check(); XCTAssertTrue(b2.valid); XCTAssertEqual(b2.licenseKey, keys[1])
     }
+}
+
+final class FakeUpdates: URLProtocol {
+    static var latest = ""
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        let body: [String: Any] = ["update_available": true, "channel": "stable", "beta_allowed": false,
+                                   "latest": ["version": FakeUpdates.latest, "channel": "stable", "install": "in_app"],
+                                   "blocked": ["version": FakeUpdates.latest, "reason": "renew", "message": "Renew to get it."]]
+        let data = try! JSONSerialization.data(withJSONObject: body)
+        let res = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!
+        client?.urlProtocol(self, didReceive: res, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: data)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
 }

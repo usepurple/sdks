@@ -68,6 +68,24 @@ foreach (var c in v.GetProperty("vm").GetProperty("cases").EnumerateArray())
     Check(got == S(c, "vm"), "vm " + S(c, "vendor") + " " + S(c, "product") + " gave " + got);
 }
 
+foreach (var c in v.GetProperty("versions").GetProperty("cases").EnumerateArray())
+{
+    var got = PurpleClient.CompareVersions(S(c, "a"), S(c, "b"));
+    Check(got == c.GetProperty("result").GetInt32(), "version " + S(c, "a") + " vs " + S(c, "b") + " gave " + got);
+}
+{
+    var latest = new[] { "" };
+    var fake = new FakeUpdates(() => "{\"update_available\":true,\"channel\":\"stable\",\"beta_allowed\":false,\"latest\":{\"version\":\"" + latest[0]
+        + "\",\"channel\":\"stable\",\"install\":\"in_app\",\"file\":null},\"blocked\":{\"version\":\"" + latest[0] + "\",\"reason\":\"renew\",\"message\":\"Renew to get it.\"}}");
+    using var p = new PurpleClient(new PurpleOptions { ProductId = "p", AppVersion = "1.0.0", PublicKeys = new[] { S(sig, "public_key") }, Store = new MemoryStore(), Handler = fake, ApiBase = "https://api.example.test" });
+    foreach (var (version, offered) in new[] { ("1.0.0", false), ("1.0", false), ("v1.0.0", false), ("0.9.9", false), ("1.0.0-beta.1", false), ("1.0.1", true) })
+    {
+        latest[0] = version;
+        var u = await p.CheckForUpdatesAsync(platform: "linux", arch: "x64");
+        Check(u.Available == offered && (u.Update != null) == offered && (u.BlockedVersion != null) == offered, "version " + version + " offered to 1.0.0: " + u.Available);
+    }
+}
+
 // Offline decisions
 {
     var store = new MemoryStore();
@@ -246,3 +264,11 @@ if (Environment.GetEnvironmentVariable("PURPLE_PROTECTED") is string pf && Envir
 
 Console.WriteLine($"{checks - failures}/{checks} checks passed");
 return failures == 0 ? 0 : 1;
+
+sealed class FakeUpdates : HttpMessageHandler
+{
+    private readonly Func<string> reply;
+    public FakeUpdates(Func<string> reply) { this.reply = reply; }
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, System.Threading.CancellationToken ct) =>
+        Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(reply(), Encoding.UTF8, "application/json") });
+}

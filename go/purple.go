@@ -23,7 +23,7 @@ import (
 	"time"
 )
 
-const Version = "1.1.0"
+const Version = "1.2.0"
 
 const unreachable = "Couldn't reach the license server. Check your internet connection and try again."
 
@@ -1290,11 +1290,97 @@ func (c *Client) CheckForUpdates(ctx context.Context, opts UpdateOptions) Update
 		}
 		out.Update = u
 	}
-	if b := r.obj("blocked"); b != nil {
+	if out.Update != nil && CompareVersions(out.Update.Version, c.o.AppVersion) <= 0 {
+		out.Update = nil
+	}
+	out.Available = out.Available && out.Update != nil
+	if b := r.obj("blocked"); b != nil && CompareVersions(optStr(b, "version"), c.o.AppVersion) > 0 {
 		out.BlockedVersion = optStr(b, "version")
 		out.BlockedMessage = optStr(b, "message")
 	}
 	return out
+}
+
+func CompareVersions(a, b string) int {
+	split := func(v string) ([]string, []string) {
+		t := strings.TrimSpace(v)
+		if len(t) > 0 && (t[0] == 'v' || t[0] == 'V') {
+			t = t[1:]
+		}
+		main, pre, _ := strings.Cut(t, "-")
+		parts := strings.Split(strings.NewReplacer("+", ".", "_", ".").Replace(main), ".")
+		for i := range parts {
+			parts[i] = strings.TrimSpace(parts[i])
+		}
+		if pre == "" {
+			return parts, nil
+		}
+		return parts, strings.Split(pre, ".")
+	}
+	digits := func(s string) bool {
+		if s == "" {
+			return false
+		}
+		for _, r := range s {
+			if r < '0' || r > '9' {
+				return false
+			}
+		}
+		return true
+	}
+	part := func(x, y string) int {
+		xn, yn := digits(x), digits(y)
+		if xn && yn {
+			x, y = strings.TrimLeft(x, "0"), strings.TrimLeft(y, "0")
+			if len(x) != len(y) {
+				if len(x) < len(y) {
+					return -1
+				}
+				return 1
+			}
+			return strings.Compare(x, y)
+		}
+		if xn != yn {
+			if xn {
+				return 1
+			}
+			return -1
+		}
+		return strings.Compare(x, y)
+	}
+	at := func(list []string, i int) string {
+		if i < len(list) {
+			return list[i]
+		}
+		return "0"
+	}
+	am, ap := split(a)
+	bm, bp := split(b)
+	for i := 0; i < len(am) || i < len(bm); i++ {
+		if d := part(at(am, i), at(bm, i)); d != 0 {
+			return d
+		}
+	}
+	switch {
+	case ap == nil && bp == nil:
+		return 0
+	case ap == nil:
+		return 1
+	case bp == nil:
+		return -1
+	}
+	for i := 0; i < len(ap) || i < len(bp); i++ {
+		if i >= len(ap) {
+			return -1
+		}
+		if i >= len(bp) {
+			return 1
+		}
+		if d := part(ap[i], bp[i]); d != 0 {
+			return d
+		}
+	}
+	return 0
 }
 
 func (c *Client) DownloadUpdate(ctx context.Context, u *Update, path string, progress func(int64)) error {

@@ -407,6 +407,58 @@ $manual    = $transient->response['my-plugin/my-plugin.php'];
 expect( 'a manual release is shown without an automatic download', '1.3.0' === $manual->new_version && '' === $manual->package && 'https://example.org/my-plugin' === $manual->url );
 $install = 'in_app';
 
+$mine = 'my-plugin/my-plugin.php';
+$license->forget_update();
+$after = $license->plugin_updates(
+	(object) array(
+		'response' => array(),
+		'checked'  => array( $mine => '1.3.0' ),
+	)
+);
+expect( 'right after updating to 1.3.0 it isn\'t offered again in the same page load', ! isset( $after->response[ $mine ] ) && '1.3.0' === $after->no_update[ $mine ]->new_version );
+$stuck  = (object) array(
+	'response'  => array( $mine => (object) array( 'new_version' => '1.3.0' ) ),
+	'no_update' => array(),
+	'checked'   => array( $mine => '1.3.0' ),
+);
+$healed = $license->listed_plugin( $stuck );
+expect( 'a saved offer for the installed version is cleared when WordPress reads it', ! isset( $healed->response[ $mine ] ) && '1.3.0' === $healed->no_update[ $mine ]->new_version );
+$older = $license->listed_plugin(
+	(object) array(
+		'response' => array( $mine => (object) array( 'new_version' => '1.2.9' ) ),
+		'checked'  => array( $mine => '1.3.0' ),
+	)
+);
+expect( 'a saved offer for an older version is cleared too', ! isset( $older->response[ $mine ] ) );
+$waiting = $license->listed_plugin(
+	(object) array(
+		'response' => array( $mine => (object) array( 'new_version' => '1.3.0' ) ),
+		'checked'  => array( $mine => '1.2.0' ),
+	)
+);
+expect( 'a real offer is left as it is', '1.3.0' === $waiting->response[ $mine ]->new_version );
+$listed = $license->listed_plugin(
+	(object) array(
+		'response'  => array(),
+		'no_update' => array(),
+		'checked'   => array( $mine => '1.2.0' ),
+	)
+);
+expect( 'the plugin is listed even before a check, so auto-updates can be turned on', isset( $listed->response[ $mine ] ) || isset( $listed->no_update[ $mine ] ) );
+$license->plugin_updates( (object) array( 'response' => array(), 'checked' => array( $mine => '1.2.0' ) ) );
+$found = $license->listed_plugin(
+	(object) array(
+		'response'  => array(),
+		'no_update' => array( $mine => (object) array( 'new_version' => '1.2.0' ) ),
+		'checked'   => array( $mine => '1.2.0' ),
+	)
+);
+expect( 'an update purple already found shows even if WordPress last saw none', isset( $found->response[ $mine ] ) && '1.3.0' === $found->response[ $mine ]->new_version && ! isset( $found->no_update[ $mine ] ) );
+$GLOBALS['wp']['posts_before_read'] = $GLOBALS['wp']['posts'];
+$license->forget_update();
+$license->listed_plugin( (object) array( 'checked' => array( $mine => '1.2.0' ) ) );
+expect( 'reading the list never asks purple', $GLOBALS['wp']['posts_before_read'] === $GLOBALS['wp']['posts'] );
+
 $GLOBALS['wp']['version'] = '6.1.0';
 $license->forget_update();
 $GLOBALS['wp']['http'] = function ( $url, $body ) {
@@ -451,6 +503,43 @@ $theme = License::register(
 expect( 'a theme is told apart from a plugin', 'my-theme' === $theme->slug() && isset( $GLOBALS['wp']['hooks']['pre_set_site_transient_update_themes'] ) );
 $theme->add_menu();
 expect( 'a theme license page goes under Appearance', 'themes.php' === $GLOBALS['wp']['menu'][0] );
+
+$theme_list = $theme->listed_theme(
+	(object) array(
+		'response' => array( 'my-theme' => array( 'new_version' => '3.0.0' ) ),
+		'checked'  => array( 'my-theme' => '3.0.0' ),
+	)
+);
+expect( 'a theme isn\'t offered the version it already has', ! isset( $theme_list->response['my-theme'] ) && '3.0.0' === $theme_list->no_update['my-theme']['new_version'] );
+
+$branded = License::register(
+	array(
+		'product_id'   => 'prod_branded',
+		'public_keys'  => array( $public ),
+		'file'         => WP_PLUGIN_DIR . '/branded/branded.php',
+		'icons'        => array(
+			'2x' => 'https://example.org/icon-256x256.png',
+			'1x' => 'https://example.org/icon-128x128.png',
+		),
+		'banners'      => false,
+		'auto_updates' => true,
+	)
+);
+$art     = $branded->listed_plugin( (object) array( 'checked' => array( 'branded/branded.php' => '1.2.0' ) ) );
+$entry   = isset( $art->response['branded/branded.php'] ) ? $art->response['branded/branded.php'] : $art->no_update['branded/branded.php'];
+expect( 'icons set in the options show on the Updates screen', 'https://example.org/icon-256x256.png' === $entry->icons['2x'] && array() === $entry->banners );
+expect( 'without icons nothing is shown', array() === $license->art( 'icons' ) );
+$branded->admin_init();
+$license->admin_init();
+expect( 'auto-updates can be on by default', in_array( 'branded/branded.php', get_site_option( 'auto_update_plugins', array() ), true ) );
+expect( 'auto-updates stay off unless asked for', ! in_array( 'my-plugin/my-plugin.php', get_site_option( 'auto_update_plugins', array() ), true ) );
+update_site_option( 'auto_update_plugins', array() );
+$branded->admin_init();
+expect( 'turning auto-updates off is remembered', array() === get_site_option( 'auto_update_plugins', array() ) );
+
+expect( 'the library alone adds no settings page', ! class_exists( 'UsePurple\\WordPress\\Settings', false ) );
+require_once dirname( __DIR__ ) . '/purple/src/Settings.php';
+expect( 'public keys are read one per line', array( 'a+b/c=', 'd-e_f' ) === UsePurple\WordPress\Settings::keys( " a+b/c=\n\n d-e_f , " ) );
 
 echo "{$passes} passed, {$failures} failed\n";
 exit( $failures ? 1 : 0 );

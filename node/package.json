@@ -1,6 +1,6 @@
 {
   "name": "@usepurple/sdk",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "purple licensing and updates for Electron and Node apps: activation, offline checks with signed replies, device identity, update checks and a Beta toggle.",
   "license": "MIT",
   "author": "Fuse Labs <support@fuselabssoftware.com>",

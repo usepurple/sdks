@@ -206,7 +206,7 @@ public enum PurpleProxy: Sendable {
 }
 
 public final class Purple: @unchecked Sendable {
-    public static let sdkVersion = "1.1.0"
+    public static let sdkVersion = "1.2.0"
     public let productId: String
     public let publicKeys: [String]
     public let appVersion: String
@@ -495,6 +495,49 @@ public final class Purple: @unchecked Sendable {
         ("openstack", [" openstack"]),
         ("android_emulator", [" goldfish ", " ranchu ", " sdk gphone"]),
     ]
+
+    public static func compareVersions(_ a: String, _ b: String) -> Int {
+        func split(_ v: String) -> ([String], [String]?) {
+            var t = v.trimmingCharacters(in: .whitespacesAndNewlines)
+            if t.hasPrefix("v") || t.hasPrefix("V") { t.removeFirst() }
+            let main: Substring
+            var pre = ""
+            if let dash = t.firstIndex(of: "-") {
+                main = t[..<dash]
+                pre = String(t[t.index(after: dash)...])
+            } else {
+                main = Substring(t)
+            }
+            let parts = main.split(omittingEmptySubsequences: false, whereSeparator: { $0 == "." || $0 == "+" || $0 == "_" })
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            return (parts, pre.isEmpty ? nil : pre.split(separator: ".", omittingEmptySubsequences: false).map(String.init))
+        }
+        func part(_ x: String, _ y: String) -> Int {
+            let digits: (String) -> Bool = { !$0.isEmpty && $0.unicodeScalars.allSatisfy { $0.value >= 48 && $0.value <= 57 } }
+            let xn = digits(x), yn = digits(y)
+            if xn && yn {
+                let xt = String(x.drop(while: { $0 == "0" })), yt = String(y.drop(while: { $0 == "0" }))
+                if xt.count != yt.count { return xt.count < yt.count ? -1 : 1 }
+                return xt == yt ? 0 : (Array(xt.utf8).lexicographicallyPrecedes(Array(yt.utf8)) ? -1 : 1)
+            }
+            if xn != yn { return xn ? 1 : -1 }
+            return x == y ? 0 : (Array(x.utf16).lexicographicallyPrecedes(Array(y.utf16)) ? -1 : 1)
+        }
+        let (am, ap) = split(a), (bm, bp) = split(b)
+        for i in 0..<max(am.count, bm.count) {
+            let d = part(i < am.count ? am[i] : "0", i < bm.count ? bm[i] : "0")
+            if d != 0 { return d }
+        }
+        guard let ap = ap else { return bp == nil ? 0 : 1 }
+        guard let bp = bp else { return -1 }
+        for i in 0..<max(ap.count, bp.count) {
+            if i >= ap.count { return -1 }
+            if i >= bp.count { return 1 }
+            let d = part(ap[i], bp[i])
+            if d != 0 { return d }
+        }
+        return 0
+    }
 
     public static func vmClassify(vendor: String, product: String, hypervisor: Bool) -> String {
         let lower = "\(vendor) \(product)".lowercased()
@@ -882,8 +925,10 @@ public final class Purple: @unchecked Sendable {
                             notes: l["notes"] as? String ?? "", notesHTML: l["notes_html"] as? String ?? "", install: l["install"] as? String ?? "in_app",
                             pageURL: (l["page_url"] as? String).flatMap(URL.init(string:)), critical: l["critical"] as? Bool ?? false, file: file)
         }
-        let b = j["blocked"] as? [String: Any]
-        return UpdateCheck(available: j["update_available"] as? Bool ?? false, update: update, channel: j["channel"] as? String ?? "stable",
+        if let u = update, Purple.compareVersions(u.version, appVersion) <= 0 { update = nil }
+        var b = j["blocked"] as? [String: Any]
+        if Purple.compareVersions(b?["version"] as? String ?? "", appVersion) <= 0 { b = nil }
+        return UpdateCheck(available: (j["update_available"] as? Bool ?? false) && update != nil, update: update, channel: j["channel"] as? String ?? "stable",
                            betaAllowed: allowed, blockedVersion: b?["version"] as? String, blockedMessage: b?["message"] as? String, error: nil)
     }
 

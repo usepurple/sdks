@@ -39,7 +39,7 @@ import java.util.function.LongConsumer;
 import java.util.function.Supplier;
 
 public final class PurpleClient implements AutoCloseable {
-    public static final String VERSION = "1.1.0";
+    public static final String VERSION = "1.2.0";
     static final String UNREACHABLE = "Couldn't reach the license server. Check your internet connection and try again.";
     private static final List<String> KEPT_REFUSALS = Arrays.asList("disabled", "expired", "wrong_version", "no_launches", "tampered", "vm_limit");
     private static final DateTimeFormatter MILLIS = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'").withZone(ZoneOffset.UTC);
@@ -1081,12 +1081,54 @@ public final class PurpleClient implements AutoCloseable {
             }
             r.update = u;
         }
+        if (r.update != null && compareVersions(r.update.version, o.appVersion) <= 0) r.update = null;
+        r.available = r.available && r.update != null;
         Map<String, Object> b = Json.obj(j, "blocked");
-        if (b != null) {
+        if (b != null && compareVersions(orEmpty(Json.str(b, "version")), o.appVersion) > 0) {
             r.blockedVersion = Json.str(b, "version");
             r.blockedMessage = Json.str(b, "message");
         }
         return r;
+    }
+
+    public static int compareVersions(String a, String b) {
+        String[][] pa = splitVersion(a), pb = splitVersion(b);
+        for (int i = 0; i < Math.max(pa[0].length, pb[0].length); i++) {
+            int d = versionPart(i < pa[0].length ? pa[0][i] : "0", i < pb[0].length ? pb[0][i] : "0");
+            if (d != 0) return d;
+        }
+        if (pa[1] == null && pb[1] == null) return 0;
+        if (pa[1] == null) return 1;
+        if (pb[1] == null) return -1;
+        for (int i = 0; i < Math.max(pa[1].length, pb[1].length); i++) {
+            if (i >= pa[1].length) return -1;
+            if (i >= pb[1].length) return 1;
+            int d = versionPart(pa[1][i], pb[1][i]);
+            if (d != 0) return d;
+        }
+        return 0;
+    }
+
+    private static String[][] splitVersion(String v) {
+        String t = v == null ? "" : v.trim();
+        if (t.startsWith("v") || t.startsWith("V")) t = t.substring(1);
+        int at = t.indexOf('-');
+        String main = at < 0 ? t : t.substring(0, at);
+        String pre = at < 0 ? "" : t.substring(at + 1);
+        String[] parts = main.split("[.+_]", -1);
+        for (int i = 0; i < parts.length; i++) parts[i] = parts[i].trim();
+        return new String[][] {parts, pre.isEmpty() ? null : pre.split("\\.", -1)};
+    }
+
+    private static int versionPart(String x, String y) {
+        boolean xn = x.matches("\\d+"), yn = y.matches("\\d+");
+        if (xn && yn) {
+            String xt = x.replaceFirst("^0+", ""), yt = y.replaceFirst("^0+", "");
+            if (xt.length() != yt.length()) return xt.length() < yt.length() ? -1 : 1;
+            return Integer.signum(xt.compareTo(yt));
+        }
+        if (xn != yn) return xn ? 1 : -1;
+        return Integer.signum(x.compareTo(y));
     }
 
     private static String orEmpty(String s) { return s == null ? "" : s; }

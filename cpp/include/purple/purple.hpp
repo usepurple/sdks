@@ -354,6 +354,8 @@ private:
     }
 };
 
+inline int compare_versions(const std::string &a, const std::string &b) { return purple_compare_versions(a.c_str(), b.c_str()); }
+
 /// Verify a signed payload against public keys (lower level; the Client does this for you).
 inline bool verify_signature(const std::string &payload, const std::string &signature, const std::vector<std::string> &public_keys) {
     std::vector<const char *> keys;

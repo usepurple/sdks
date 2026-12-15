@@ -8,7 +8,7 @@ import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Purple, MemoryStore, FileStore, verifySignature, deviceIdFor, decodePayload, vmClassify } from "../dist/index.js";
+import { Purple, MemoryStore, FileStore, verifySignature, deviceIdFor, decodePayload, vmClassify, compareVersions } from "../dist/index.js";
 
 const V = JSON.parse(readFileSync(new URL("../../testdata/vectors.json", import.meta.url), "utf8"));
 const fixPath = new URL("./.fixture.json", import.meta.url);
@@ -127,6 +127,24 @@ test("only lasting refusals replace the saved reply, and the update check keeps 
   assert.equal(calls[0].init.method, "POST");
   assert.ok(!String(calls[0].url).includes("K-SECRET") && !String(calls[0].url).includes("?"), String(calls[0].url));
   assert.equal(JSON.parse(calls[0].init.body).license_key, "K-SECRET");
+});
+test("versions compare like the server, and the installed version is never offered", async () => {
+  for (const c of V.versions.cases) assert.equal(compareVersions(c.a, c.b), c.result, `${c.a} vs ${c.b}`);
+  let latest = "1.0.0";
+  const fetchFn = async () => new Response(JSON.stringify({
+    update_available: true, channel: "stable", beta_allowed: false,
+    latest: { version: latest, channel: "stable", released_at: "2026-12-01T00:00:00Z", notes: "", notes_html: "", install: "in_app", page_url: null, critical: false, file: null },
+    blocked: { version: latest, reason: "renew", message: "Renew to get it." },
+  }), { status: 200, headers: { "Content-Type": "application/json" } });
+  const p = new Purple({ productId: "prod_test", publicKeys: [V.signature.public_key], appVersion: "1.0.0", store: new MemoryStore(), machineId: "abc-123", fetch: fetchFn });
+  for (const v of ["1.0.0", "1.0", "v1.0.0", "0.9.9", "1.0.0-beta.1"]) {
+    latest = v;
+    const u = await p.checkForUpdates({ platform: "linux", arch: "x64" });
+    assert.equal(u.available, false, v); assert.equal(u.update, null, v); assert.equal(u.blocked, null, v);
+  }
+  latest = "1.0.1";
+  const u = await p.checkForUpdates({ platform: "linux", arch: "x64" });
+  assert.equal(u.available, true); assert.equal(u.update.version, "1.0.1"); assert.equal(u.blocked.version, "1.0.1");
 });
 test("offline activation: request file and license file", () => {
   const store = new MemoryStore();

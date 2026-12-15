@@ -245,6 +245,26 @@ expect( 'the update check sends the key in the body', 'PRPL-TEST' === $sent['lic
 expect( 'an update is found', $check['available'] && '1.3.0' === $check['update']['version'] && 'abcdef' === $check['update']['file']['sha256'] && '6.2' === $check['update']['file']['min_os'] );
 expect( 'beta_allowed is saved', true === $c->load()['beta_allowed'] );
 
+foreach ( $vectors['versions']['cases'] as $case ) {
+	expect( "{$case['a']} compared with {$case['b']}", $case['result'] === Client::compare_versions( $case['a'], $case['b'] ) );
+}
+foreach ( array( '1.2.0', '1.2', 'v1.2.0', '1.1.9', '1.2.0-beta.1' ) as $same_or_older ) {
+	$reply                              = $api->replies['/v1/updates'];
+	$reply['json']['latest']['version'] = $same_or_older;
+	$reply['json']['blocked']           = array(
+		'version' => $same_or_older,
+		'reason'  => 'expired',
+		'message' => 'Renew to get it.',
+	);
+	$api->replies['/v1/updates'] = $reply;
+	$stale                       = $c->check_for_updates();
+	expect( "version {$same_or_older} isn't offered to version 1.2.0", ! $stale['available'] && null === $stale['update'] && null === $stale['blocked'] );
+}
+$reply                              = $api->replies['/v1/updates'];
+$reply['json']['latest']['version'] = '1.3.0';
+$reply['json']['blocked']           = null;
+$api->replies['/v1/updates']        = $reply;
+
 $c->set_beta( true );
 $c->check_for_updates();
 expect( 'the beta switch asks for beta', 'beta' === $api->last( '/v1/updates' )['channel'] );

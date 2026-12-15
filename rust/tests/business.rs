@@ -6,7 +6,7 @@ use ed25519_dalek::{Signer, SigningKey};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use usepurple::{managed_license_key, Config, ManagedKeyPlaces, MemoryStore, Proxy, Purple, Reason, Store};
 
@@ -152,4 +152,32 @@ fn managed_key_places_and_silent_activation_through_a_proxy() {
     std::env::set_var("PURPLE_LICENSE_KEY", "GOOD-CCCC-3333");
     assert_eq!(mk("pc-2", false).check().reason, Some(Reason::NoLicense), "managed_key(false) turns it off");
     std::env::remove_var("PURPLE_LICENSE_KEY");
+}
+
+#[test]
+fn the_installed_version_is_never_offered() {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let latest = Arc::new(Mutex::new(String::new()));
+    let shared = latest.clone();
+    thread::spawn(move || {
+        for c in l.incoming().flatten() {
+            let mut r = BufReader::new(c.try_clone().unwrap());
+            if read_request(&mut r).is_none() { continue; }
+            let v = shared.lock().unwrap().clone();
+            let text = serde_json::json!({ "update_available": true, "channel": "stable", "beta_allowed": false,
+                "latest": { "version": v, "channel": "stable", "install": "in_app", "file": null },
+                "blocked": { "version": v, "reason": "renew", "message": "Renew to get it." } }).to_string();
+            let mut c = c;
+            let _ = write!(c, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}", text.len());
+        }
+    });
+    let key = SigningKey::from_bytes(&[7; 32]);
+    let public = STANDARD.encode(key.verifying_key().to_bytes());
+    let p = Purple::new(Config::new("prod_b", [public], "1.0.0").api_base(format!("http://127.0.0.1:{port}")).machine_id("abc-123").store(MemoryStore::new())).unwrap();
+    for (v, offered) in [("1.0.0", false), ("1.0", false), ("v1.0.0", false), ("0.9.9", false), ("1.0.0-beta.1", false), ("1.0.1", true)] {
+        *latest.lock().unwrap() = v.to_string();
+        let u = p.check_for_updates(None, Some("linux"), Some("x64"));
+        assert_eq!((u.available, u.update.is_some(), u.blocked.is_some()), (offered, offered, offered), "{v}");
+    }
 }

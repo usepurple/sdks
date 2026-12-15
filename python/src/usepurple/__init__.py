@@ -34,11 +34,11 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Protocol
 
 from . import _chacha, _ed25519
 
-__version__ = "1.1.0"
+__version__ = "1.2.0"
 __all__ = [
     "Purple", "LicenseState", "License", "Reason", "Outcome", "Usage", "UsageResult", "Update", "UpdateFile", "UpdateCheck",
     "Store", "FileStore", "MemoryStore", "verify_signature", "decode_payload", "device_id_for", "raw_machine_id",
-    "managed_license_key", "open_sealed", "integrity_report", "vm_classify", "vm_report",
+    "managed_license_key", "open_sealed", "integrity_report", "vm_classify", "vm_report", "compare_versions",
 ]
 
 DEFAULT_API = "https://api.usepurple.dev"
@@ -285,6 +285,45 @@ def _ed_verify(key: bytes, message: bytes, sig: bytes) -> bool:
 
 
 _KEPT_REFUSALS = ("disabled", "expired", "wrong_version", "no_launches", "tampered", "vm_limit")
+
+
+def compare_versions(a: str, b: str) -> int:
+    def split(v: str):
+        t = re.sub(r"^v", "", str(v).strip(), flags=re.I)
+        main, _, pre = t.partition("-")
+        return [x.strip() for x in re.split(r"[.+_]", main)], (pre.split(".") if pre else None)
+
+    def part(x: Optional[str], y: Optional[str]) -> int:
+        xs, ys = "0" if x is None else x, "0" if y is None else y
+        xn, yn = re.fullmatch(r"\d+", xs) is not None, re.fullmatch(r"\d+", ys) is not None
+        if xn and yn:
+            xi, yi = int(xs), int(ys)
+            return (xi > yi) - (xi < yi)
+        if xn != yn:
+            return 1 if xn else -1
+        return (xs > ys) - (xs < ys)
+
+    am, ap = split(a)
+    bm, bp = split(b)
+    for i in range(max(len(am), len(bm))):
+        d = part(am[i] if i < len(am) else None, bm[i] if i < len(bm) else None)
+        if d:
+            return d
+    if ap is None and bp is None:
+        return 0
+    if ap is None:
+        return 1
+    if bp is None:
+        return -1
+    for i in range(max(len(ap), len(bp))):
+        if i >= len(ap):
+            return -1
+        if i >= len(bp):
+            return 1
+        d = part(ap[i], bp[i])
+        if d:
+            return d
+    return 0
 
 
 def verify_signature(payload: str, signature: str, public_keys: Iterable[str]) -> bool:
@@ -1054,8 +1093,13 @@ class Purple:
                 file=UpdateFile(url=str(fl.get("url")), filename=str(fl.get("filename")), size=int(fl.get("size") or 0), sha256=str(fl.get("sha256")),
                                 ed_signature=fl.get("ed_signature"), platform=fl.get("platform"), arch=fl.get("arch"), min_os=fl.get("min_os")) if fl else None,
             )
-        return UpdateCheck(available=j.get("update_available") is True, update=update, channel="beta" if j.get("channel") == "beta" else "stable",
-                           beta_allowed=allowed, blocked=j.get("blocked") if isinstance(j.get("blocked"), dict) else None)
+        if update is not None and compare_versions(update.version, self.app_version) <= 0:
+            update = None
+        blocked = j.get("blocked") if isinstance(j.get("blocked"), dict) else None
+        if blocked is not None and compare_versions(str(blocked.get("version") or ""), self.app_version) <= 0:
+            blocked = None
+        return UpdateCheck(available=j.get("update_available") is True and update is not None, update=update,
+                           channel="beta" if j.get("channel") == "beta" else "stable", beta_allowed=allowed, blocked=blocked)
 
     def download_update(self, update: Update, path: "str | os.PathLike[str]", on_progress: Optional[Callable[[int, int], None]] = None) -> Path:
         """Download an update's file to path, checking its SHA-256. Raises if it doesn't match (the file is deleted)."""

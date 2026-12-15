@@ -91,6 +91,34 @@ public final class PurpleTest {
             String got = PurpleClient.vmClassify(s(m, "vendor"), s(m, "product"), Boolean.TRUE.equals(m.get("hypervisor")));
             check(got.equals(s(m, "vm")), "vm " + s(m, "vendor") + " " + s(m, "product") + " gave " + got);
         }
+        for (Object c : (List<?>) obj(v, "versions").get("cases")) {
+            @SuppressWarnings("unchecked") Map<String, Object> m = (Map<String, Object>) c;
+            int got = PurpleClient.compareVersions(s(m, "a"), s(m, "b"));
+            check(got == ((Number) m.get("result")).intValue(), "version " + s(m, "a") + " vs " + s(m, "b") + " gave " + got);
+        }
+        {
+            String[] latest = {""};
+            HttpServer fake = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+            fake.createContext("/", ex -> {
+                byte[] out = ("{\"update_available\":true,\"channel\":\"stable\",\"beta_allowed\":false,\"latest\":{\"version\":\"" + latest[0]
+                    + "\",\"channel\":\"stable\",\"install\":\"in_app\",\"file\":null},\"blocked\":{\"version\":\"" + latest[0]
+                    + "\",\"reason\":\"renew\",\"message\":\"Renew to get it.\"}}").getBytes(StandardCharsets.UTF_8);
+                ex.getResponseHeaders().set("Content-Type", "application/json");
+                ex.sendResponseHeaders(200, out.length);
+                try (OutputStream o = ex.getResponseBody()) { o.write(out); }
+            });
+            fake.start();
+            try (PurpleClient p = new PurpleClient(new PurpleOptions().productId("p").appVersion("1.0.0").publicKeys(s(obj(v, "signature"), "public_key"))
+                    .apiBase("http://127.0.0.1:" + fake.getAddress().getPort()).store(new MemoryStore()).proxy("none").heartbeat(false))) {
+                for (String[] t : new String[][] {{"1.0.0", "no"}, {"1.0", "no"}, {"v1.0.0", "no"}, {"0.9.9", "no"}, {"1.0.0-beta.1", "no"}, {"1.0.1", "yes"}}) {
+                    latest[0] = t[0];
+                    UpdateCheck u = p.checkForUpdates(null, "linux", "x64");
+                    boolean offered = t[1].equals("yes");
+                    check(u.isAvailable() == offered && (u.getUpdate() != null) == offered && (u.getBlockedVersion() != null) == offered, "version " + t[0] + " offered to 1.0.0: " + u.isAvailable());
+                }
+            }
+            fake.stop(0);
+        }
         check(PurpleClient.reasonFor("vm_limit", LicenseReason.SERVER) == LicenseReason.VM_LIMIT && LicenseReason.VM_LIMIT.code().equals("vm_limit"), "vm_limit reason");
 
         {

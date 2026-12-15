@@ -216,7 +216,7 @@ namespace UsePurple
     /// <summary>purple licensing and updates. Thread-safe for one call at a time per instance.</summary>
     public sealed partial class PurpleClient : IDisposable
     {
-        public const string Version = "1.1.0";
+        public const string Version = "1.2.0";
         readonly PurpleOptions o;
         readonly IStore store;
         readonly HttpClient http;
@@ -1031,9 +1031,59 @@ namespace UsePurple
                 };
                 r.Update = u;
             }
+            if (r.Update != null && CompareVersions(r.Update.Version, o.AppVersion) <= 0) r.Update = null;
+            r.Available = r.Available && r.Update != null;
             var b = Json.Obj(j, "blocked");
-            if (b != null) { r.BlockedVersion = Json.Str(b, "version"); r.BlockedMessage = Json.Str(b, "message"); }
+            if (b != null && CompareVersions(Json.Str(b, "version") ?? "", o.AppVersion) > 0) { r.BlockedVersion = Json.Str(b, "version"); r.BlockedMessage = Json.Str(b, "message"); }
             return r;
+        }
+
+        public static int CompareVersions(string a, string b)
+        {
+            var (am, ap) = SplitVersion(a);
+            var (bm, bp) = SplitVersion(b);
+            for (var i = 0; i < Math.Max(am.Length, bm.Length); i++)
+            {
+                var d = VersionPart(i < am.Length ? am[i] : "0", i < bm.Length ? bm[i] : "0");
+                if (d != 0) return d;
+            }
+            if (ap == null && bp == null) return 0;
+            if (ap == null) return 1;
+            if (bp == null) return -1;
+            for (var i = 0; i < Math.Max(ap.Length, bp.Length); i++)
+            {
+                if (i >= ap.Length) return -1;
+                if (i >= bp.Length) return 1;
+                var d = VersionPart(ap[i], bp[i]);
+                if (d != 0) return d;
+            }
+            return 0;
+        }
+
+        private static (string[] main, string[]? pre) SplitVersion(string? v)
+        {
+            var t = (v ?? "").Trim();
+            if (t.StartsWith("v", StringComparison.OrdinalIgnoreCase)) t = t.Substring(1);
+            var at = t.IndexOf('-');
+            var main = at < 0 ? t : t.Substring(0, at);
+            var pre = at < 0 ? "" : t.Substring(at + 1);
+            var parts = main.Split('.', '+', '_');
+            for (var i = 0; i < parts.Length; i++) parts[i] = parts[i].Trim();
+            return (parts, pre.Length == 0 ? null : pre.Split('.'));
+        }
+
+        private static int VersionPart(string x, string y)
+        {
+            bool Digits(string s) { if (s.Length == 0) return false; foreach (var c in s) if (c < '0' || c > '9') return false; return true; }
+            bool xn = Digits(x), yn = Digits(y);
+            if (xn && yn)
+            {
+                string xt = x.TrimStart('0'), yt = y.TrimStart('0');
+                if (xt.Length != yt.Length) return xt.Length < yt.Length ? -1 : 1;
+                return Math.Sign(string.CompareOrdinal(xt, yt));
+            }
+            if (xn != yn) return xn ? 1 : -1;
+            return Math.Sign(string.CompareOrdinal(x, y));
         }
 
         /// <summary>Downloads the update's file to <paramref name="path"/>, checking its SHA-256. Throws (and deletes the file) if it doesn't match.</summary>

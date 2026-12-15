@@ -4,6 +4,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include "purple.h"
 
 /* SHA-256 and SHA-512 (FIPS 180-4). */
 typedef struct { uint32_t h[8]; uint64_t len; uint8_t buf[64]; size_t n; } pp_sha256;
@@ -48,5 +49,7 @@ long pp_b64_decode(const char *in, uint8_t *out, size_t cap);
 /* "2026-12-15T12:00:00.000Z" to seconds since 1970 (UTC). -1 if it isn't a date. */
 long long pp_parse_time(const char *iso);
 void pp_format_time(long long t, char out[32]);
+
+void pp_only_newer(purple_update *u, const char *installed);
 
 #endif

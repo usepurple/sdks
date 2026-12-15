@@ -5,7 +5,7 @@ namespace UsePurple\WordPress;
 defined( 'ABSPATH' ) || exit;
 
 final class Client {
-	const VERSION     = '1.1.0';
+	const VERSION     = '1.2.0';
 	const DEFAULT_API = 'https://api.usepurple.dev';
 	const DAY         = 86400;
 	const UNREACHABLE = "Couldn't reach the license server. Check this site's internet connection and try again.";
@@ -547,6 +547,66 @@ final class Client {
 		$this->save( $saved );
 	}
 
+	public static function compare_versions( $a, $b ) {
+		$split = static function ( $v ) {
+			$v    = preg_replace( '/^v/i', '', trim( (string) $v ) );
+			$at   = strpos( $v, '-' );
+			$main = false === $at ? $v : substr( $v, 0, $at );
+			$pre  = false === $at ? '' : substr( $v, $at + 1 );
+			return array( array_map( 'trim', preg_split( '/[.+_]/', $main ) ), '' === $pre ? null : explode( '.', $pre ) );
+		};
+		$part  = static function ( $x, $y ) {
+			$x  = null === $x ? '0' : $x;
+			$y  = null === $y ? '0' : $y;
+			$xn = 1 === preg_match( '/^\d+$/', $x );
+			$yn = 1 === preg_match( '/^\d+$/', $y );
+			if ( $xn && $yn ) {
+				$x = ltrim( $x, '0' );
+				$y = ltrim( $y, '0' );
+				if ( strlen( $x ) !== strlen( $y ) ) {
+					return strlen( $x ) < strlen( $y ) ? -1 : 1;
+				}
+				return max( -1, min( 1, strcmp( $x, $y ) ) );
+			}
+			if ( $xn !== $yn ) {
+				return $xn ? 1 : -1;
+			}
+			return max( -1, min( 1, strcmp( $x, $y ) ) );
+		};
+		list( $am, $ap ) = $split( $a );
+		list( $bm, $bp ) = $split( $b );
+		$n               = max( count( $am ), count( $bm ) );
+		for ( $i = 0; $i < $n; $i++ ) {
+			$d = $part( isset( $am[ $i ] ) ? $am[ $i ] : null, isset( $bm[ $i ] ) ? $bm[ $i ] : null );
+			if ( 0 !== $d ) {
+				return $d;
+			}
+		}
+		if ( null === $ap && null === $bp ) {
+			return 0;
+		}
+		if ( null === $ap ) {
+			return 1;
+		}
+		if ( null === $bp ) {
+			return -1;
+		}
+		$n = max( count( $ap ), count( $bp ) );
+		for ( $i = 0; $i < $n; $i++ ) {
+			if ( ! isset( $ap[ $i ] ) ) {
+				return -1;
+			}
+			if ( ! isset( $bp[ $i ] ) ) {
+				return 1;
+			}
+			$d = $part( $ap[ $i ], $bp[ $i ] );
+			if ( 0 !== $d ) {
+				return $d;
+			}
+		}
+		return 0;
+	}
+
 	public function check_for_updates( array $options = array() ) {
 		$saved = $this->load();
 		$beta  = isset( $options['beta'] ) ? (bool) $options['beta'] : (bool) $saved['beta'];
@@ -617,13 +677,19 @@ final class Client {
 				) : null,
 			);
 		}
+		if ( $update && self::compare_versions( $update['version'], $this->app_version ) <= 0 ) {
+			$update = null;
+		}
 		$blocked = isset( $json['blocked'] ) && is_array( $json['blocked'] ) ? array(
 			'version' => isset( $json['blocked']['version'] ) ? (string) $json['blocked']['version'] : '',
 			'reason'  => isset( $json['blocked']['reason'] ) ? (string) $json['blocked']['reason'] : '',
 			'message' => isset( $json['blocked']['message'] ) ? (string) $json['blocked']['message'] : '',
 		) : null;
+		if ( $blocked && self::compare_versions( $blocked['version'], $this->app_version ) <= 0 ) {
+			$blocked = null;
+		}
 		return array(
-			'available'     => isset( $json['update_available'] ) && true === $json['update_available'],
+			'available'     => null !== $update && isset( $json['update_available'] ) && true === $json['update_available'],
 			'update'        => $update,
 			'channel'       => isset( $json['channel'] ) && 'beta' === $json['channel'] ? 'beta' : 'stable',
 			'beta_allowed'  => $allowed,

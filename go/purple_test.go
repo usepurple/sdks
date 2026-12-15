@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -42,6 +43,13 @@ type vectors struct {
 			VM         string `json:"vm"`
 		} `json:"cases"`
 	} `json:"vm"`
+	Versions struct {
+		Cases []struct {
+			A      string `json:"a"`
+			B      string `json:"b"`
+			Result int    `json:"result"`
+		} `json:"cases"`
+	} `json:"versions"`
 }
 
 type signedVector struct {
@@ -184,6 +192,40 @@ func TestVMClassify(t *testing.T) {
 	}
 	if reasonFor("vm_limit", ReasonServer) != ReasonVMLimit {
 		t.Error("vm_limit reason")
+	}
+}
+
+func TestVersions(t *testing.T) {
+	v := load(t)
+	if len(v.Versions.Cases) == 0 {
+		t.Fatal("no version cases")
+	}
+	for _, c := range v.Versions.Cases {
+		if got := CompareVersions(c.A, c.B); got != c.Result {
+			t.Errorf("%q vs %q: got %d, want %d", c.A, c.B, got, c.Result)
+		}
+	}
+}
+
+func TestInstalledVersionIsNeverOffered(t *testing.T) {
+	latest := ""
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = fmt.Fprintf(w, `{"update_available":true,"channel":"stable","beta_allowed":false,"latest":{"version":%q,"channel":"stable","install":"in_app","file":null},"blocked":{"version":%q,"reason":"renew","message":"Renew to get it."}}`, latest, latest)
+	}))
+	defer srv.Close()
+	c, err := New(Options{ProductID: "p", AppVersion: "1.0.0", PublicKeys: []string{load(t).Signature.PublicKey}, APIBase: srv.URL, Store: &MemoryStore{}, Proxy: "none", DisableHeartbeat: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		version string
+		offered bool
+	}{{"1.0.0", false}, {"1.0", false}, {"v1.0.0", false}, {"0.9.9", false}, {"1.0.0-beta.1", false}, {"1.0.1", true}} {
+		latest = tc.version
+		u := c.CheckForUpdates(context.Background(), UpdateOptions{Platform: "linux", Arch: "x64"})
+		if u.Available != tc.offered || (u.Update != nil) != tc.offered || (u.BlockedVersion != "") != tc.offered {
+			t.Errorf("%s: available %v, update %v, blocked %q", tc.version, u.Available, u.Update, u.BlockedVersion)
+		}
 	}
 }
 

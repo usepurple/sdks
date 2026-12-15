@@ -425,6 +425,43 @@ static void vm_vector(const char *dir) {
     free(text);
 }
 
+static void versions_vector(const char *dir) {
+    char path[1024], *text;
+    pj *v;
+    const pj *f, *cases, *c;
+    const char *versions[] = { "1.0.0", "1.0", "v1.0.0", "0.9.9", "1.0.0-beta.1", "1.0.1" };
+    size_t i;
+    snprintf(path, sizeof path, "%s/vectors.json", dir);
+    text = slurp(path);
+    v = pj_parse(text);
+    f = v ? pj_get(v, "versions") : NULL;
+    cases = f ? pj_get(f, "cases") : NULL;
+    CHECK(cases != NULL, "vectors.json has the versions vector");
+    if (cases)
+        for (c = cases->child; c; c = c->next) {
+            double want = 0;
+            int got = purple_compare_versions(pj_str(c, "a"), pj_str(c, "b"));
+            pj_has_number(c, "result", &want);
+            CHECK(got == (int)want, "version %s vs %s gives %d (%d)", pj_str(c, "a"), pj_str(c, "b"), (int)want, got);
+        }
+    for (i = 0; i < sizeof versions / sizeof versions[0]; i++) {
+        purple_update u;
+        int offered = i == 5;
+        memset(&u, 0, sizeof u);
+        u.available = 1;
+        snprintf(u.version, sizeof u.version, "%s", versions[i]);
+        snprintf(u.url, sizeof u.url, "https://example.com/f");
+        snprintf(u.blocked_version, sizeof u.blocked_version, "%s", versions[i]);
+        u.notes = strdup("Faster");
+        pp_only_newer(&u, "1.0.0");
+        CHECK(u.available == offered && (u.version[0] != 0) == offered && (u.url[0] != 0) == offered && (u.blocked_version[0] != 0) == offered,
+              "version %s offered to 1.0.0: %d", versions[i], u.available);
+        purple_update_free(&u);
+    }
+    pj_free(v);
+    free(text);
+}
+
 static void protected_vector(const char *dir) {
     char path[1024], out[512], *text, *bad;
     pj *v;
@@ -480,6 +517,7 @@ int main(int argc, char **argv) {
     features_vector(dir);
     usage_vector(dir);
     vm_vector(dir);
+    versions_vector(dir);
     managed();
     if (fixture) live(fixture);
     if (getenv("PURPLE_PROTECTED")) protected_live(getenv("PURPLE_PROTECTED"));
