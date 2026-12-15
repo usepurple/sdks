@@ -520,6 +520,20 @@ final class Client {
 		return in_array( (string) $code, $this->features(), true );
 	}
 
+	public function bundle() {
+		$state = $this->status();
+		if ( ! $state['valid'] || empty( $state['license']['bundle'] ) || ! is_array( $state['license']['bundle'] ) ) {
+			return null;
+		}
+		$b = $state['license']['bundle'];
+		return array(
+			'id'      => isset( $b['id'] ) ? (string) $b['id'] : '',
+			'name'    => isset( $b['name'] ) ? (string) $b['name'] : '',
+			'tier_id' => isset( $b['tier_id'] ) ? (string) $b['tier_id'] : null,
+			'tier'    => isset( $b['tier'] ) ? (string) $b['tier'] : null,
+		);
+	}
+
 	public function protected_values() {
 		$state = $this->status();
 		$saved = $this->load();

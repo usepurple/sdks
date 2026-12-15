@@ -179,8 +179,22 @@ pub struct License {
     pub heartbeat_seconds: Option<u64>,
     /// Set when purple refused the request this reply answers. Such a reply never grants anything: `valid` is false.
     pub error_code: Option<String>,
+    pub bundle: Option<Bundle>,
     #[serde(skip)]
     pub raw: Value,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct Bundle {
+    #[serde(deserialize_with = "null_as_default")]
+    pub id: String,
+    #[serde(deserialize_with = "null_as_default")]
+    pub name: String,
+    #[serde(deserialize_with = "null_as_default")]
+    pub tier_id: String,
+    #[serde(deserialize_with = "null_as_default")]
+    pub tier: String,
 }
 
 const KEPT_REFUSALS: [&str; 6] = ["disabled", "expired", "wrong_version", "no_launches", "tampered", "vm_limit"];
@@ -1014,6 +1028,10 @@ impl Purple {
     pub fn usage(&self) -> Usage {
         let Some(l) = self.status().license else { return Usage::default() };
         Usage { limit: l.usage_limit, used: l.usage_used, left: l.usage_left, resets_at: l.usage_resets_at.as_deref().and_then(parse_time).map(from_ms) }
+    }
+
+    pub fn bundle(&self) -> Option<Bundle> {
+        self.status().license.and_then(|l| l.bundle).filter(|b| !b.id.is_empty())
     }
 
     pub fn record_usage(&self, amount: i64) -> Result<UsageResult, Error> {

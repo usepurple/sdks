@@ -191,6 +191,23 @@ FPurpleUsage UPurpleSubsystem::Usage()
 	});
 }
 
+FPurpleBundle UPurpleSubsystem::Bundle()
+{
+	if (!Handle) return FPurpleBundle();
+	return Quick(*Handle, [](purple_t* P)
+	{
+		const purple_state S = purple_status(P);
+		const purple_bundle B = purple_bundle_of(&S);
+		FPurpleBundle R;
+		R.bFound = B.found != 0;
+		R.Id = Str(B.id);
+		R.Name = Str(B.name);
+		R.TierId = Str(B.tier_id);
+		R.Tier = Str(B.tier);
+		return R;
+	});
+}
+
 void UPurpleSubsystem::RecordUsage(int32 Amount, FOnPurpleUsage Done)
 {
 	if (!Handle)

@@ -88,6 +88,22 @@ final class PurpleTests: XCTestCase {
         }
     }
 
+    func testBundle() throws {
+        func make(_ x: [String: Any]) throws -> Purple {
+            let store = MemoryStore()
+            let saved: [String: Any] = ["v": 1, "license_key": "K", "instance_id": "inst-1", "payload": x["payload"] as! String, "signature": x["signature"] as! String,
+                                        "latest_seen": NSNull(), "beta": false, "beta_allowed": NSNull()]
+            store.write(try JSONSerialization.data(withJSONObject: saved))
+            return try Purple(productId: "prod_test", publicKeys: [x["public_key"] as! String], appVersion: "1.0.0", apiBase: URL(string: "http://127.0.0.1:9")!,
+                              store: store, now: { Purple.date("2026-12-05T00:00:00Z")! }, machineId: "abc-123")
+        }
+        let b = v["bundle"] as! [String: Any]
+        let p = try make(b)
+        XCTAssertTrue(p.status().valid)
+        XCTAssertEqual(p.bundle(), LicenseBundle(id: b["id"] as! String, name: b["name"] as! String, tierId: b["tier_id"] as! String, tier: b["tier"] as! String))
+        XCTAssertNil(try make(v["usage"] as! [String: Any]).bundle())
+    }
+
     func testUsage() async throws {
         let u = v["usage"] as! [String: Any]
         let store = MemoryStore()

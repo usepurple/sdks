@@ -36,7 +36,7 @@ from . import _chacha, _ed25519
 
 __version__ = "1.2.0"
 __all__ = [
-    "Purple", "LicenseState", "License", "Reason", "Outcome", "Usage", "UsageResult", "Update", "UpdateFile", "UpdateCheck",
+    "Purple", "LicenseState", "License", "Reason", "Outcome", "Usage", "UsageResult", "Bundle", "Update", "UpdateFile", "UpdateCheck",
     "Store", "FileStore", "MemoryStore", "verify_signature", "decode_payload", "device_id_for", "raw_machine_id",
     "managed_license_key", "open_sealed", "integrity_report", "vm_classify", "vm_report", "compare_versions",
 ]
@@ -142,6 +142,14 @@ class Usage:
     used: int = 0
     left: Optional[int] = None
     resets_at: Optional[_dt.datetime] = None
+
+
+@dataclass
+class Bundle:
+    id: str
+    name: str = ""
+    tier_id: str = ""
+    tier: str = ""
 
 
 @dataclass
@@ -783,6 +791,13 @@ class Purple:
         at = _parse_time(raw.get("usage_resets_at"))
         return Usage(limit=num(raw.get("usage_limit")), used=num(raw.get("usage_used")) or 0, left=num(raw.get("usage_left")),
                      resets_at=_dt.datetime.fromtimestamp(at / 1000, tz=_dt.timezone.utc) if at is not None else None)
+
+    def bundle(self) -> Optional[Bundle]:
+        lic = self.status().license
+        b = lic.raw.get("bundle") if lic else None
+        if not isinstance(b, dict) or not isinstance(b.get("id"), str):
+            return None
+        return Bundle(id=b["id"], name=str(b.get("name") or ""), tier_id=str(b.get("tier_id") or ""), tier=str(b.get("tier") or ""))
 
     def record_usage(self, amount: int = 1) -> UsageResult:
         if not isinstance(amount, int) or isinstance(amount, bool) or amount == 0 or abs(amount) > 1_000_000:

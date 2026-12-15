@@ -54,6 +54,9 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "purple")
 	FPurpleUsage Usage();
 
+	UFUNCTION(BlueprintCallable, Category = "purple", meta = (ToolTip = "The bundle this key comes from, when it unlocks several apps. Tier on the State is this game's own tier."))
+	FPurpleBundle Bundle();
+
 	void RecordUsage(int32 Amount, FOnPurpleUsage Done);
 
 	/** Check with purple, or from the saved reply when purple can't be reached. At launch. */

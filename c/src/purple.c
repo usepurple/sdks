@@ -1092,6 +1092,25 @@ purple_usage purple_usage_of(const purple_state *s) {
     return u;
 }
 
+purple_bundle purple_bundle_of(const purple_state *s) {
+    purple_bundle b;
+    pj *lic;
+    const pj *o;
+    const char *t;
+    memset(&b, 0, sizeof b);
+    if (!s || !s->license_json[0] || !(lic = pj_parse(s->license_json))) return b;
+    o = pj_get(lic, "bundle");
+    if (o && (t = pj_str(o, "id"))) {
+        b.found = 1;
+        copy(b.id, sizeof b.id, t);
+        if ((t = pj_str(o, "name"))) copy(b.name, sizeof b.name, t);
+        if ((t = pj_str(o, "tier_id"))) copy(b.tier_id, sizeof b.tier_id, t);
+        if ((t = pj_str(o, "tier"))) copy(b.tier, sizeof b.tier, t);
+    }
+    pj_free(lic);
+    return b;
+}
+
 purple_usage purple_record_usage(purple_t *p, long amount) {
     saved_t s = load(p);
     pj *j = NULL;

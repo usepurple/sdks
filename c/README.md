@@ -65,6 +65,16 @@ if (u.ok) export_video();
 else if (strcmp(u.error_code, "usage_limit") == 0) show_out_of_units(u.message);
 ```
 
+## Bundles
+
+A bundle key unlocks several of your apps with one key. Nothing changes in your app: it activates the key with its own product ID, and purple counts its devices apart from the other apps in the bundle. The tier, features and device count your app sees are its own. To show which bundle the key came from, read the bundle; it's empty for a key made for this app alone.
+
+```c
+purple_state s = purple_status(p);
+purple_bundle b = purple_bundle_of(&s);
+if (b.found) printf("Part of %s\n", b.name);
+```
+
 ## Tamper and virtual machine checks
 
 Each activation and check also says whether this app's code signature is intact and who signed it, so purple can spot

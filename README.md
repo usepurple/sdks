@@ -167,6 +167,25 @@ A tier can give each key a number of units, such as exports, minutes or credits,
 
 Each SDK also reads the count offline (`usage()`, `Usage()`, `purple_usage_of`). Your own server can record units too, with `POST /licenses/{id}/usage` on the management API.
 
+## Bundles
+
+A bundle key unlocks several of your apps with one key. Each app activates it with its own product ID, as it does with its own keys, so apps built with any version of these SDKs work with bundle keys. purple counts each app's devices on their own, and each app sees its own tier and features. Apps that call the License API directly must send `product_id` when they activate a bundle key.
+
+| SDK | The bundle a key came from |
+| --- | --- |
+| Node / Electron | `purple.bundle()` |
+| Python | `purple.bundle()` |
+| Rust | `purple.bundle()` |
+| Swift | `purple.bundle()` |
+| Java / Android | `purple.bundle()` |
+| Go | `client.Bundle()` |
+| .NET / Unity | `client.Bundle()` |
+| C / C++ | `purple_bundle_of(&state)` / `client.bundle()` |
+| Unreal | `Bundle()` or the Bundle node |
+| WordPress | `$license->bundle()` |
+
+Each gives the bundle's ID, name and tier, or nothing for a key made for one app.
+
 ## Tamper checks
 
 With each activation and check, every SDK tells purple whether the running app's code signature is intact and who

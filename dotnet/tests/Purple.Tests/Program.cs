@@ -48,6 +48,24 @@ Check(!Ed25519.Verify(H("3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f
 }
 
 {
+    var b = v.GetProperty("bundle");
+    var u = v.GetProperty("usage");
+    PurpleClient Saved(JsonElement x)
+    {
+        var store = new MemoryStore();
+        store.Write("{\"v\":1,\"license_key\":\"K\",\"instance_id\":\"inst-1\",\"payload\":\"" + S(x, "payload") + "\",\"signature\":\"" + S(x, "signature") + "\",\"latest_seen\":null,\"beta\":false,\"beta_allowed\":null}");
+        return new PurpleClient(new PurpleOptions
+        { ProductId = "prod_test", PublicKeys = new[] { S(x, "public_key") }, AppVersion = "1.0.0", Store = store, MachineId = "abc-123", Now = () => DateTimeOffset.Parse("2026-12-05T00:00:00Z"), ApiBase = "http://127.0.0.1:9" });
+    }
+    using var p = Saved(b);
+    Check(p.Status().Valid, "bundle key valid");
+    var n = p.Bundle();
+    Check(n != null && n.Id == S(b, "id") && n.Name == S(b, "name") && n.TierId == S(b, "tier_id") && n.Tier == S(b, "tier"), "bundle fields");
+    using var single = Saved(u);
+    Check(single.Bundle() == null, "no bundle on a single-app key");
+}
+
+{
     var u = v.GetProperty("usage");
     var store = new MemoryStore();
     store.Write("{\"v\":1,\"license_key\":\"K\",\"instance_id\":\"inst-1\",\"payload\":\"" + S(u, "payload") + "\",\"signature\":\"" + S(u, "signature") + "\",\"latest_seen\":null,\"beta\":false,\"beta_allowed\":null}");

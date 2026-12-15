@@ -96,6 +96,13 @@ public struct Usage: Sendable, Equatable {
     public let resetsAt: Date?
 }
 
+public struct LicenseBundle: Sendable, Equatable {
+    public let id: String
+    public let name: String
+    public let tierId: String
+    public let tier: String
+}
+
 public struct UsageResult: Sendable {
     public let ok: Bool
     public let errorCode: String?
@@ -614,6 +621,11 @@ public final class Purple: @unchecked Sendable {
     public func usage() -> Usage {
         let l = status().license
         return Usage(limit: l?.usageLimit, used: l?.usageUsed ?? 0, left: l?.usageLeft, resetsAt: l?.usageResetsAt)
+    }
+
+    public func bundle() -> LicenseBundle? {
+        guard let b = status().license?.raw["bundle"] as? [String: Any], let id = b["id"] as? String else { return nil }
+        return LicenseBundle(id: id, name: b["name"] as? String ?? "", tierId: b["tier_id"] as? String ?? "", tier: b["tier"] as? String ?? "")
     }
 
     public func recordUsage(_ amount: Int = 1) async -> UsageResult {

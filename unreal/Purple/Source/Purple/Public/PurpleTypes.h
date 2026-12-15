@@ -134,6 +134,27 @@ struct PURPLE_API FPurpleUsage
 	FString Message;
 };
 
+USTRUCT(BlueprintType, meta = (ToolTip = "The bundle a key comes from. bFound is false for a key made for this game alone."))
+struct PURPLE_API FPurpleBundle
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "purple")
+	bool bFound = false;
+
+	UPROPERTY(BlueprintReadOnly, Category = "purple")
+	FString Id;
+
+	UPROPERTY(BlueprintReadOnly, Category = "purple")
+	FString Name;
+
+	UPROPERTY(BlueprintReadOnly, Category = "purple")
+	FString TierId;
+
+	UPROPERTY(BlueprintReadOnly, Category = "purple")
+	FString Tier;
+};
+
 USTRUCT(BlueprintType, meta = (ToolTip = "The answer to Check For Updates."))
 struct PURPLE_API FPurpleUpdate
 {

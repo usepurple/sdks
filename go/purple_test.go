@@ -35,6 +35,13 @@ type vectors struct {
 		Left     int64  `json:"left"`
 		ResetsAt string `json:"resets_at"`
 	} `json:"usage"`
+	Bundle struct {
+		signedVector
+		ID     string `json:"id"`
+		Name   string `json:"name"`
+		TierID string `json:"tier_id"`
+		Tier   string `json:"tier"`
+	} `json:"bundle"`
 	VM struct {
 		Cases []struct {
 			Vendor     string `json:"vendor"`
@@ -226,6 +233,25 @@ func TestInstalledVersionIsNeverOffered(t *testing.T) {
 		if u.Available != tc.offered || (u.Update != nil) != tc.offered || (u.BlockedVersion != "") != tc.offered {
 			t.Errorf("%s: available %v, update %v, blocked %q", tc.version, u.Available, u.Update, u.BlockedVersion)
 		}
+	}
+}
+
+func TestBundle(t *testing.T) {
+	v := load(t)
+	store := &MemoryStore{}
+	_ = store.Write(savedState(v.Bundle.signedVector))
+	c := mk(t, "prod_test", v.Bundle.PublicKey, store, "abc-123", "2026-12-05T00:00:00Z")
+	if !c.Status().Valid {
+		t.Fatalf("bundle key valid: %+v", c.Status())
+	}
+	b := c.Bundle()
+	if b == nil || b.ID != v.Bundle.ID || b.Name != v.Bundle.Name || b.TierID != v.Bundle.TierID || b.Tier != v.Bundle.Tier {
+		t.Errorf("bundle: %+v", b)
+	}
+	other := &MemoryStore{}
+	_ = other.Write(savedState(v.Usage.signedVector))
+	if b := mk(t, "prod_test", v.Usage.PublicKey, other, "abc-123", "2026-12-05T00:00:00Z").Bundle(); b != nil {
+		t.Errorf("single-app key has a bundle: %+v", b)
 	}
 }
 

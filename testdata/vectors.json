@@ -357,5 +357,46 @@
         "result": 0
       }
     ]
+  },
+  "bundle": {
+    "public_key": "P6jOP5DGqVcgEel3iVtswAvja0WeG0ctDaTb18eEwYw=",
+    "payload": "eyJsaWNlbnNlX2lkIjoibGljX3Rlc3QiLCJwcm9kdWN0X2lkIjoicHJvZF90ZXN0IiwidGllcl9pZCI6InRpZXJfdGVzdF9wcm8iLCJ0aWVyIjoiUHJvIiwiZmVhdHVyZXMiOltdLCJzdGF0dXMiOiJhY3RpdmUiLCJ2YWxpZCI6dHJ1ZSwiaW5zdGFuY2VfaWQiOiJpbnN0LTEiLCJkZXZpY2UiOiJiYzFhMDg3NTZhZWIwODI2MTkzYjAyMzhkMGJkODFmOTVmYjZmNmY1YmYzOTNjMmY5ZWJhNjNjNGI2M2MwZjQ5IiwiYWN0aXZhdGlvbl9saW1pdCI6MiwiYWN0aXZhdGlvbl91c2FnZSI6MSwicmVnaXN0ZXJlZCI6ZmFsc2UsInJlZ2lzdHJhdGlvbl9yZXF1aXJlZCI6ZmFsc2UsImV4cGlyZXNfYXQiOm51bGwsInN1YnNjcmlwdGlvbl9zdGF0dXMiOm51bGwsInBhaWRfdGhyb3VnaCI6bnVsbCwidmVyc2lvbl9tYWpvciI6bnVsbCwia2VlcF92ZXJzaW9uc19yZWxlYXNlZF9iZWZvcmUiOm51bGwsImxhdW5jaF9saW1pdCI6bnVsbCwibGF1bmNoZXNfdXNlZCI6MCwibGF1bmNoZXNfbGVmdCI6bnVsbCwiY2hlY2tlZF9hdCI6IjIwMjYtMTItMDFUMTI6MDA6MDAuMDAwWiIsInZhbGlkX3VudGlsIjoiMjAyNi0xMi0xNVQxMjowMDowMC4wMDBaIiwidGVzdF9tb2RlIjpmYWxzZSwiYnVuZGxlIjp7ImlkIjoicHJvZF9idW5kbGUiLCJuYW1lIjoiRXZlcnl0aGluZyBCdW5kbGUiLCJ0aWVyX2lkIjoidGllcl9idW5kbGUiLCJ0aWVyIjoiTGlmZXRpbWUifX0",
+    "signature": "O7CN4xGxJ9gdgK6ypFu2LTZeoDCiouqsTakTGC24Ufy-7MAlRkJvRqQRfGBtR1Pqf8iUgROkS6nyzvu6st8QAA",
+    "license": {
+      "license_id": "lic_test",
+      "product_id": "prod_test",
+      "tier_id": "tier_test_pro",
+      "tier": "Pro",
+      "features": [],
+      "status": "active",
+      "valid": true,
+      "instance_id": "inst-1",
+      "device": "bc1a08756aeb0826193b0238d0bd81f95fb6f6f5bf393c2f9eba63c4b63c0f49",
+      "activation_limit": 2,
+      "activation_usage": 1,
+      "registered": false,
+      "registration_required": false,
+      "expires_at": null,
+      "subscription_status": null,
+      "paid_through": null,
+      "version_major": null,
+      "keep_versions_released_before": null,
+      "launch_limit": null,
+      "launches_used": 0,
+      "launches_left": null,
+      "checked_at": "2026-12-01T12:00:00.000Z",
+      "valid_until": "2026-12-15T12:00:00.000Z",
+      "test_mode": false,
+      "bundle": {
+        "id": "prod_bundle",
+        "name": "Everything Bundle",
+        "tier_id": "tier_bundle",
+        "tier": "Lifetime"
+      }
+    },
+    "id": "prod_bundle",
+    "name": "Everything Bundle",
+    "tier_id": "tier_bundle",
+    "tier": "Lifetime"
   }
 }

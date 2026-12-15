@@ -24,6 +24,14 @@ namespace UsePurple
         public DateTimeOffset? ResetsAt { get; internal set; }
     }
 
+    public sealed class Bundle
+    {
+        public string Id { get; internal set; } = "";
+        public string Name { get; internal set; } = "";
+        public string TierId { get; internal set; } = "";
+        public string Tier { get; internal set; } = "";
+    }
+
     public sealed class UsageResult
     {
         public bool Ok { get; internal set; }
@@ -482,6 +490,15 @@ namespace UsePurple
         {
             var lic = Status().License;
             return new Usage { Limit = lic?.UsageLimit, Used = lic?.UsageUsed ?? 0, Left = lic?.UsageLeft, ResetsAt = lic?.UsageResetsAt };
+        }
+
+        public Bundle? Bundle()
+        {
+            var lic = Status().License;
+            if (lic == null || !lic.Raw.TryGetValue("bundle", out var b) || !(b is Dictionary<string, object?> d)) return null;
+            var id = Json.Str(d, "id");
+            if (id == null) return null;
+            return new Bundle { Id = id, Name = Json.Str(d, "name") ?? "", TierId = Json.Str(d, "tier_id") ?? "", Tier = Json.Str(d, "tier") ?? "" };
         }
 
         public async Task<UsageResult> RecordUsageAsync(long amount = 1, CancellationToken ct = default)

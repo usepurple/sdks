@@ -97,6 +97,13 @@ struct State {
     bool has_feature(const std::string &code) const { return valid && std::find(features.begin(), features.end(), code) != features.end(); }
 };
 
+struct Bundle {
+    std::string id;
+    std::string name;
+    std::string tier_id;
+    std::string tier;
+};
+
 struct Usage {
     bool ok = false;
     std::optional<long long> limit;
@@ -180,6 +187,10 @@ inline Usage usage_from(const purple_usage &u) {
     r.message = u.message;
     return r;
 }
+inline std::optional<Bundle> bundle_from(const purple_bundle &b) {
+    if (!b.found) return std::nullopt;
+    return Bundle{b.id, b.name, b.tier_id, b.tier};
+}
 struct Free { void operator()(purple_t *p) const { purple_free(p); } };
 }  // namespace detail
 
@@ -226,6 +237,7 @@ public:
     State import_license_file(const std::string &text) { return p_ ? detail::from(purple_import_license_file(p_.get(), text.c_str())) : broken(); }
 
     Usage usage() { if (!p_) return {}; purple_state s = purple_status(p_.get()); return detail::usage_from(purple_usage_of(&s)); }
+    std::optional<Bundle> bundle() { if (!p_) return std::nullopt; purple_state s = purple_status(p_.get()); return detail::bundle_from(purple_bundle_of(&s)); }
     Usage record_usage(long amount = 1) { return p_ ? detail::usage_from(purple_record_usage(p_.get(), amount)) : Usage{}; }
 
     /// Free this computer's seat and forget the key.

@@ -68,6 +68,16 @@ else if r.errorCode == "usage_limit" { showOutOfUnits(r.message) }
 let left = purple.usage().left
 ```
 
+## Bundles
+
+A bundle key unlocks several of your apps with one key. Nothing changes in your app: it activates the key with its own product ID, and purple counts its devices apart from the other apps in the bundle. The tier, features and device count your app sees are its own. To show which bundle the key came from, read the bundle; it's empty for a key made for this app alone.
+
+```swift
+if let b = purple.bundle() {
+    label.stringValue = "Part of \(b.name)"
+}
+```
+
 ## Tamper and virtual machine checks
 
 Each activation and check also says whether this app's code signature is intact and who signed it, so purple can spot

@@ -95,6 +95,26 @@ fn versions_vector() {
 }
 
 #[test]
+fn bundle_vector() {
+    let v = vectors();
+    let saved = |x: &serde_json::Value| serde_json::json!({ "v": 1, "license_key": "K", "instance_id": "inst-1", "payload": x["payload"], "signature": x["signature"], "latest_seen": null, "beta": false, "beta_allowed": null }).to_string();
+    let mk = |x: &serde_json::Value| {
+        let store = MemoryStore::new();
+        store.write(&saved(x));
+        Purple::new(Config::new("prod_test", [x["public_key"].as_str().unwrap().to_string()], "1.0.0").api_base("http://127.0.0.1:9").machine_id("abc-123").store(store).clock(|| at("2026-12-05"))).unwrap()
+    };
+    let b = &v["bundle"];
+    let p = mk(b);
+    assert!(p.status().valid);
+    let got = p.bundle().expect("bundle");
+    assert_eq!(got.id, b["id"].as_str().unwrap());
+    assert_eq!(got.name, b["name"].as_str().unwrap());
+    assert_eq!(got.tier_id, b["tier_id"].as_str().unwrap());
+    assert_eq!(got.tier, b["tier"].as_str().unwrap());
+    assert!(mk(&v["usage"]).bundle().is_none());
+}
+
+#[test]
 fn usage_vector() {
     let v = vectors();
     let u = &v["usage"];

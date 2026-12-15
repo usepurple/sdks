@@ -122,6 +122,23 @@ public final class PurpleTest {
         check(PurpleClient.reasonFor("vm_limit", LicenseReason.SERVER) == LicenseReason.VM_LIMIT && LicenseReason.VM_LIMIT.code().equals("vm_limit"), "vm_limit reason");
 
         {
+            Map<String, Object> b = obj(v, "bundle");
+            MemoryStore store = new MemoryStore();
+            store.write(saved(b));
+            try (PurpleClient p = make("prod_test", s(b, "public_key"), store, "abc-123", "2026-12-05T00:00:00Z")) {
+                check(p.status().valid, "bundle key valid");
+                Bundle n = p.bundle();
+                check(n != null && s(b, "id").equals(n.getId()) && s(b, "name").equals(n.getName()) && s(b, "tier_id").equals(n.getTierId()) && s(b, "tier").equals(n.getTier()), "bundle fields");
+            }
+            Map<String, Object> u = obj(v, "usage");
+            MemoryStore other = new MemoryStore();
+            other.write(saved(u));
+            try (PurpleClient p = make("prod_test", s(u, "public_key"), other, "abc-123", "2026-12-05T00:00:00Z")) {
+                check(p.bundle() == null, "no bundle on a single-app key");
+            }
+        }
+
+        {
             Map<String, Object> u = obj(v, "usage");
             MemoryStore store = new MemoryStore();
             store.write(saved(u));

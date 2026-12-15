@@ -108,6 +108,19 @@ class Vectors(unittest.TestCase):
         with self.assertRaises(ValueError):
             p.record_usage(0)
 
+    def test_bundle(self):
+        b = V["bundle"]
+        st = MemoryStore()
+        st.write(json.dumps({"v": 1, "license_key": "K", "instance_id": "inst-1", "payload": b["payload"], "signature": b["signature"], "latest_seen": None, "beta": False, "beta_allowed": None}))
+        p = self.mk(st, keys=(b["public_key"],))
+        self.assertTrue(p.status().valid)
+        got = p.bundle()
+        self.assertEqual((got.id, got.name, got.tier_id, got.tier), (b["id"], b["name"], b["tier_id"], b["tier"]))
+        u = V["usage"]
+        st2 = MemoryStore()
+        st2.write(json.dumps({"v": 1, "license_key": "K", "instance_id": "inst-1", "payload": u["payload"], "signature": u["signature"], "latest_seen": None, "beta": False, "beta_allowed": None}))
+        self.assertIsNone(self.mk(st2, keys=(u["public_key"],)).bundle())
+
     def test_offline_decisions(self):
         clock = Clock(day("2026-12-05"))
         p = self.mk(self.saved(), clock=clock)

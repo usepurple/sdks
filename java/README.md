@@ -110,6 +110,15 @@ else if ("usage_limit".equals(r.getErrorCode())) showOutOfUnits(r.getMessage());
 Long left = purple.usage().getLeft();
 ```
 
+## Bundles
+
+A bundle key unlocks several of your apps with one key. Nothing changes in your app: it activates the key with its own product ID, and purple counts its devices apart from the other apps in the bundle. The tier, features and device count your app sees are its own. To show which bundle the key came from, read the bundle; it's empty for a key made for this app alone.
+
+```java
+Bundle b = purple.bundle();
+if (b != null) label.setText("Part of " + b.getName());
+```
+
 ## Tamper and virtual machine checks
 
 Each activation and check also sends a hash of the running app, so purple can spot patched copies. Choose on the

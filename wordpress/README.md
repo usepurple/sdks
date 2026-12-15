@@ -95,6 +95,7 @@ your buyers' sites won't have Licensing by purple and only your code can turn pa
 | `state()` | `valid`, `reason`, `message`, `offline`, `license` (the signed payload) and `valid_until`. |
 | `has_feature( 'code' )` | Tier features you set in the dashboard. |
 | `protected_value( 'name' )` | Protected content, sealed for this site. |
+| `bundle()` | For a bundle key, the bundle it came from: `id`, `name`, `tier_id` and `tier`. `null` for a key made for this plugin alone. |
 | `activate( $key )`, `check()`, `deactivate()`, `start_trial()` | The same as the buttons on the license page. |
 
 `reason` is one of the codes every purple SDK uses (`no_license`, `expired`, `activation_limit` and so on), and

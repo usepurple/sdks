@@ -186,6 +186,25 @@ foreach ( $vectors['features']['has'] as $code ) {
 foreach ( $vectors['features']['has_not'] as $code ) {
 	expect( "lacks feature {$code}", ! $clean->has_feature( $code ) );
 }
+expect( 'a single-app key has no bundle', null === $clean->bundle() );
+
+$bundled = client( new MemoryStore(), $api, $now, 'ABC-123', array( $vectors['bundle']['public_key'] ) );
+$api->replies['/v1/licenses/activate'] = array(
+	'status' => 200,
+	'json'   => array(
+		'activated' => true,
+		'instance'  => array( 'id' => 'inst-1' ),
+		'purple'    => array(
+			'payload'   => $vectors['bundle']['payload'],
+			'signature' => $vectors['bundle']['signature'],
+		),
+	),
+);
+$state  = $bundled->activate( 'PRPL-BNDL' );
+$bundle = $bundled->bundle();
+expect( 'a bundle key is valid in its app', $state['valid'] );
+expect( 'a bundle key names its bundle', is_array( $bundle ) && $vectors['bundle']['id'] === $bundle['id'] && $vectors['bundle']['name'] === $bundle['name'] && $vectors['bundle']['tier_id'] === $bundle['tier_id'] && $vectors['bundle']['tier'] === $bundle['tier'] );
+expect( 'a bundle key carries the app tier', 'Pro' === $state['license']['tier'] );
 
 $api->replies['/v1/licenses/deactivate'] = array(
 	'status' => 200,

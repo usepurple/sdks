@@ -166,6 +166,13 @@ type Usage struct {
 	ResetsAt *time.Time
 }
 
+type Bundle struct {
+	ID     string
+	Name   string
+	TierID string
+	Tier   string
+}
+
 type UsageResult struct {
 	OK        bool
 	ErrorCode string
@@ -704,6 +711,23 @@ func (c *Client) Usage() Usage {
 		return Usage{}
 	}
 	return Usage{Limit: lic.UsageLimit(), Used: lic.UsageUsed(), Left: lic.UsageLeft(), ResetsAt: lic.UsageResetsAt()}
+}
+
+func (c *Client) Bundle() *Bundle {
+	lic := c.Status().License
+	if lic == nil {
+		return nil
+	}
+	b, ok := lic.Raw["bundle"].(map[string]any)
+	if !ok {
+		return nil
+	}
+	id, ok := b["id"].(string)
+	if !ok {
+		return nil
+	}
+	s := func(k string) string { v, _ := b[k].(string); return v }
+	return &Bundle{ID: id, Name: s("name"), TierID: s("tier_id"), Tier: s("tier")}
 }
 
 func (c *Client) ProtectedValues() map[string]string {

@@ -365,6 +365,50 @@ static void features_vector(const char *dir) {
     free(text);
 }
 
+static void bundle_vector(const char *dir) {
+    const char *names[2] = {"bundle", "usage"};
+    char path[1024], err[200], *text;
+    const char *keys[1];
+    purple_config cfg;
+    purple_t *p;
+    purple_state s;
+    purple_bundle got;
+    pj *v;
+    const pj *f;
+    int i;
+    snprintf(path, sizeof path, "%s/vectors.json", dir);
+    text = slurp(path);
+    v = pj_parse(text);
+    for (i = 0; i < 2; i++) {
+        pp_buf b = {0};
+        const char *store = i ? "/tmp/purple-c-test-single.json" : "/tmp/purple-c-test-bundle.json";
+        f = v ? pj_get(v, names[i]) : NULL;
+        CHECK(f != NULL, "vectors.json has the %s vector", names[i]);
+        if (!f) continue;
+        keys[0] = pj_str(f, "public_key");
+        memset(&cfg, 0, sizeof cfg);
+        cfg.product_id = "prod_test"; cfg.public_keys = keys; cfg.public_key_count = 1; cfg.app_version = "1.0.0";
+        cfg.store_path = store; cfg.machine_id = "abc-123"; cfg.api_base = "http://127.0.0.1:9";
+        pp_buf_adds(&b, "{\"v\":1,\"license_key\":\"K\",\"instance_id\":\"inst-1\",\"payload\":"); pp_buf_json_string(&b, pj_str(f, "payload"));
+        pp_buf_adds(&b, ",\"signature\":"); pp_buf_json_string(&b, pj_str(f, "signature")); pp_buf_adds(&b, ",\"latest_seen\":null,\"beta\":false,\"beta_allowed\":null}");
+        put(store, b.s); pp_buf_free(&b);
+        p = purple_new(&cfg, err, sizeof err);
+        purple_test_set_now(p, pp_parse_time("2026-12-05T00:00:00Z"));
+        s = purple_status(p);
+        got = purple_bundle_of(&s);
+        if (i == 0) {
+            CHECK(s.valid, "a bundle key is valid in its app");
+            CHECK(got.found && !strcmp(got.id, pj_str(f, "id")) && !strcmp(got.name, pj_str(f, "name")) && !strcmp(got.tier_id, pj_str(f, "tier_id")) && !strcmp(got.tier, pj_str(f, "tier")), "bundle fields (%s)", got.id);
+        } else {
+            CHECK(!got.found, "a single-app key has no bundle");
+        }
+        purple_free(p);
+        remove(store);
+    }
+    pj_free(v);
+    free(text);
+}
+
 static void usage_vector(const char *dir) {
     const char *store = "/tmp/purple-c-test-usage.json";
     char path[1024], err[200], *text;
@@ -516,6 +560,7 @@ int main(int argc, char **argv) {
     large_vector(dir);
     features_vector(dir);
     usage_vector(dir);
+    bundle_vector(dir);
     vm_vector(dir);
     versions_vector(dir);
     managed();

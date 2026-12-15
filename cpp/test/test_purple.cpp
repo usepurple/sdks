@@ -135,6 +135,31 @@ int main(int argc, char **argv) {
         std::remove(store);
     }
 
+    for (const char *name : {"bundle", "usage"}) {
+        const char *store = "/tmp/purple-cpp-bundle.json";
+        std::ofstream(store) << "{\"v\":1,\"license_key\":\"K\",\"instance_id\":\"inst-1\",\"payload\":\"" << field(v, name, "payload") << "\",\"signature\":\""
+                             << field(v, name, "signature") << "\",\"latest_seen\":null,\"beta\":false,\"beta_allowed\":null}";
+        purple::Config cfg;
+        cfg.product_id = "prod_test";
+        cfg.public_keys = {field(v, name, "public_key")};
+        cfg.app_version = "1.0.0";
+        cfg.store_path = store;
+        cfg.machine_id = "abc-123";
+        cfg.api_base = "http://127.0.0.1:9";
+        purple::Client c(cfg);
+        purple_test_set_now(c.handle(), t("2026-12-05T00:00:00Z"));
+        auto b = c.bundle();
+        if (std::string(name) == "bundle") {
+            CHECK(c.status().valid, "a bundle key is valid in its app");
+            const std::string signed_part = v.substr(v.find("\"bundle\"") + 8);
+            CHECK(b && b->id == field(signed_part, "bundle", "id") && b->name == field(signed_part, "bundle", "name") && b->tier_id == field(signed_part, "bundle", "tier_id") && b->tier == field(signed_part, "bundle", "tier"), "bundle fields");
+            CHECK(b && b->id == "prod_bundle" && b->tier == "Lifetime", "bundle values");
+        } else {
+            CHECK(!b, "a single-app key has no bundle");
+        }
+        std::remove(store);
+    }
+
     // Offline decisions from a saved reply.
     {
         const char *store = "/tmp/purple-cpp-test-store.json";

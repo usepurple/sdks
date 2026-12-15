@@ -385,6 +385,17 @@ public final class PurpleClient implements AutoCloseable {
         return lic == null ? new Usage(null, 0, null, null) : new Usage(lic.getUsageLimit(), lic.getUsageUsed(), lic.getUsageLeft(), lic.getUsageResetsAt());
     }
 
+    @SuppressWarnings("unchecked")
+    public Bundle bundle() {
+        SignedLicense lic = status().license;
+        Object b = lic == null ? null : lic.getRaw().get("bundle");
+        if (!(b instanceof Map)) return null;
+        Map<String, Object> m = (Map<String, Object>) b;
+        if (!(m.get("id") instanceof String)) return null;
+        java.util.function.Function<String, String> str = k -> m.get(k) instanceof String ? (String) m.get(k) : "";
+        return new Bundle((String) m.get("id"), str.apply("name"), str.apply("tier_id"), str.apply("tier"));
+    }
+
     public UsageResult recordUsage() { return recordUsage(1); }
 
     public UsageResult recordUsage(long amount) {

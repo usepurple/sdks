@@ -88,6 +88,7 @@ export interface SignedLicense {
   error_code?: ErrorCode | null;
   lease_expires_at?: string | null;
   heartbeat_seconds?: number | null;
+  bundle?: { id: string; name: string; tier_id: string; tier: string } | null;
   [extra: string]: unknown;
 }
 
@@ -116,6 +117,13 @@ export interface Usage {
   used: number;
   left: number | null;
   resetsAt: Date | null;
+}
+
+export interface Bundle {
+  id: string;
+  name: string;
+  tierId: string;
+  tier: string;
 }
 
 export interface UsageResult {
@@ -544,6 +552,12 @@ export class Purple {
     const n = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : null);
     const at = typeof lic?.usage_resets_at === "string" ? new Date(lic.usage_resets_at) : null;
     return { limit: n(lic?.usage_limit), used: n(lic?.usage_used) ?? 0, left: n(lic?.usage_left), resetsAt: at && !Number.isNaN(at.getTime()) ? at : null };
+  }
+
+  bundle(): Bundle | null {
+    const b = this.status().license?.bundle;
+    if (!b || typeof b !== "object" || typeof b.id !== "string") return null;
+    return { id: b.id, name: String(b.name ?? ""), tierId: String(b.tier_id ?? ""), tier: String(b.tier ?? "") };
   }
 
   async recordUsage(amount = 1): Promise<UsageResult> {

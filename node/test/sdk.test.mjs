@@ -74,6 +74,20 @@ test("shared vector: usage", async () => {
   assert.equal(calls[0].body.instance_id, "inst-1");
   await assert.rejects(() => p.recordUsage(0));
 });
+test("shared vector: bundle", () => {
+  const b = V.bundle;
+  assert.equal(verifySignature(b.payload, b.signature, [b.public_key]), true);
+  const mk = (payload, signature) => {
+    const store = new MemoryStore();
+    store.write(JSON.stringify({ v: 1, license_key: "K", instance_id: "inst-1", payload, signature, latest_seen: null, beta: false, beta_allowed: null }));
+    return new Purple({ productId: "prod_test", publicKeys: [b.public_key, V.usage.public_key], appVersion: "1.0.0", store, machineId: "abc-123", now: () => new Date("2026-12-05T00:00:00Z"), integrityCheck: false });
+  };
+  const p = mk(b.payload, b.signature);
+  assert.equal(p.status().valid, true);
+  assert.equal(p.status().license.tier, b.license.tier);
+  assert.deepEqual(p.bundle(), { id: b.id, name: b.name, tierId: b.tier_id, tier: b.tier });
+  assert.equal(mk(V.usage.payload, V.usage.signature).bundle(), null);
+});
 test("offline checks refuse a reply without a usable valid_until", () => {
   const { publicKey, privateKey } = generateKeyPairSync("ed25519");
   const pub = Buffer.from(publicKey.export({ format: "jwk" }).x, "base64url").toString("base64");

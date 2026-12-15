@@ -196,6 +196,10 @@ final class License {
 		return $this->client()->features();
 	}
 
+	public function bundle() {
+		return $this->client()->bundle();
+	}
+
 	public function protected_value( $name ) {
 		return $this->client()->protected_value( $name );
 	}
@@ -495,6 +499,9 @@ final class License {
 				$parts[] = __( 'Free trial', 'usepurple' );
 			} elseif ( ! empty( $license['tier'] ) ) {
 				$parts[] = (string) $license['tier'];
+			}
+			if ( ! empty( $license['bundle']['name'] ) && is_string( $license['bundle']['name'] ) ) {
+				$parts[] = sprintf( __( 'part of %s', 'usepurple' ), $license['bundle']['name'] );
 			}
 			if ( ! empty( $license['expires_at'] ) ) {
 				$parts[] = sprintf( __( 'until %s', 'usepurple' ), $this->date_text( $license['expires_at'] ) );
