@@ -1,0 +1,24 @@
+{
+  "name": "usepurple/wordpress",
+  "description": "License keys and automatic updates for premium WordPress plugins and themes, with purple.",
+  "type": "library",
+  "license": "MIT",
+  "keywords": ["wordpress", "license", "licensing", "license-key", "updates", "plugin", "theme", "purple"],
+  "homepage": "https://usepurple.dev/sdks/wordpress",
+  "authors": [{ "name": "Fuse Labs", "email": "support@fuselabssoftware.com", "homepage": "https://usepurple.dev" }],
+  "support": {
+    "email": "support@fuselabssoftware.com",
+    "docs": "https://usepurple.dev/docs/guides/platform-wordpress/",
+    "source": "https://github.com/usepurple/wordpress",
+    "issues": "https://github.com/usepurple/sdks/issues"
+  },
+  "require": {
+    "php": ">=7.4"
+  },
+  "suggest": {
+    "ext-sodium": "Faster signature checks. Without it, WordPress's own sodium_compat is used."
+  },
+  "autoload": {
+    "classmap": ["purple/src/"]
+  }
+}

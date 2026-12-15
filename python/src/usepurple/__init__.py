@@ -34,7 +34,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Protocol
 
 from . import _chacha, _ed25519
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 __all__ = [
     "Purple", "LicenseState", "License", "Reason", "Outcome", "Usage", "UsageResult", "Update", "UpdateFile", "UpdateCheck",
     "Store", "FileStore", "MemoryStore", "verify_signature", "decode_payload", "device_id_for", "raw_machine_id",

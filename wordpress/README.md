@@ -25,6 +25,20 @@ if ( $my_plugin_license->is_valid() ) {
 The product ID is on the product's page in the dashboard, and the public key is under Settings, Developers, Signing
 keys. The name, slug and version come from your plugin's header.
 
+### With Composer
+
+```sh
+composer require usepurple/wordpress
+```
+
+Then load Composer's autoloader in place of `purple/purple.php`:
+
+```php
+require_once __DIR__ . '/vendor/autoload.php';
+```
+
+Ship the `vendor` folder inside your plugin's zip, since WordPress doesn't run Composer on your buyers' sites.
+
 That adds:
 
 - **A license page** under Settings (`{Name} License`) where the buyer activates, checks and deactivates their key,

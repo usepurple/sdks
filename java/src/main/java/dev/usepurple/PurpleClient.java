@@ -39,7 +39,7 @@ import java.util.function.LongConsumer;
 import java.util.function.Supplier;
 
 public final class PurpleClient implements AutoCloseable {
-    public static final String VERSION = "1.0.0";
+    public static final String VERSION = "1.1.0";
     static final String UNREACHABLE = "Couldn't reach the license server. Check your internet connection and try again.";
     private static final List<String> KEPT_REFUSALS = Arrays.asList("disabled", "expired", "wrong_version", "no_launches", "tampered", "vm_limit");
     private static final DateTimeFormatter MILLIS = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'").withZone(ZoneOffset.UTC);

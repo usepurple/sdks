@@ -215,7 +215,7 @@ namespace UsePurple
     /// <summary>purple licensing and updates. Thread-safe for one call at a time per instance.</summary>
     public sealed partial class PurpleClient : IDisposable
     {
-        public const string Version = "1.0.0";
+        public const string Version = "1.1.0";
         readonly PurpleOptions o;
         readonly IStore store;
         readonly HttpClient http;

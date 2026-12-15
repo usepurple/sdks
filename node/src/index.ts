@@ -18,7 +18,7 @@ import { managedLicenseKey, proxyFetch, proxyFor } from "./business.js";
 
 export { managedLicenseKey, proxyFor } from "./business.js";
 
-export const VERSION = "1.0.0";
+export const VERSION = "1.1.0";
 const BAD_KEY = "purple: a public key isn't a purple signing key. Copy it again from Settings, Developers, Signing keys.";
 const DEFAULT_API = "https://api.usepurple.dev";
 const DAY = 86_400_000;

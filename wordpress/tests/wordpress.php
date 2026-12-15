@@ -155,6 +155,7 @@ function wp_json_encode( $data ) {
 }
 function wp_remote_post( $url, $args ) {
 	$GLOBALS['wp']['last_request'] = array( $url, $args );
+	$GLOBALS['wp']['posts']        = isset( $GLOBALS['wp']['posts'] ) ? $GLOBALS['wp']['posts'] + 1 : 1;
 	return call_user_func( $GLOBALS['wp']['http'], $url, json_decode( $args['body'], true ) );
 }
 function wp_remote_retrieve_body( $r ) {
@@ -177,6 +178,9 @@ function current_user_can( $cap ) {
 }
 function get_current_user_id() {
 	return 1;
+}
+function is_admin() {
+	return ! empty( $GLOBALS['wp']['admin'] );
 }
 function wp_doing_ajax() {
 	return false;
@@ -368,6 +372,19 @@ $item      = $transient->response['my-plugin/my-plugin.php'];
 expect( 'the update shows on the Updates screen', '1.3.0' === $item->new_version && 'my-plugin' === $item->slug && '6.2' === $item->requires && false !== strpos( $item->package, '/v1/updates/download/' ) );
 $sent = json_decode( $GLOBALS['wp']['last_request'][1]['body'], true );
 expect( 'updates ask for the wordpress platform with the site version', 'wordpress' === $sent['platform'] && '6.7.1' === $sent['os_version'] && 'PRPL-ABCDE-12345' === $sent['license_key'] );
+
+$posts = $GLOBALS['wp']['posts'];
+$license->plugin_updates( (object) array( 'response' => array() ) );
+expect( 'a second update check uses the saved answer', $posts === $GLOBALS['wp']['posts'] );
+$GLOBALS['wp']['admin'] = true;
+$GLOBALS['pagenow']     = 'update-core.php';
+$_GET['force-check']    = '1';
+$license->plugin_updates( (object) array( 'response' => array() ) );
+expect( 'Check again on the Updates screen asks purple again', $posts + 1 === $GLOBALS['wp']['posts'] );
+$license->plugin_updates( (object) array( 'response' => array() ) );
+expect( 'Check again asks purple only once per page load', $posts + 1 === $GLOBALS['wp']['posts'] );
+unset( $_GET['force-check'], $GLOBALS['pagenow'] );
+$GLOBALS['wp']['admin'] = false;
 
 $requests = count( $GLOBALS['wp']['downloads'] );
 $info     = $license->plugin_info( false, 'plugin_information', (object) array( 'slug' => 'my-plugin' ) );

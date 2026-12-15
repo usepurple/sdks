@@ -25,7 +25,7 @@
 extern "C" {
 #endif
 
-#define PURPLE_SDK_VERSION "1.0.0"
+#define PURPLE_SDK_VERSION "1.1.0"
 
 typedef struct purple_handle purple_t;  /* the tag isn't "purple", so C++ code can have namespace purple */
 

@@ -23,7 +23,7 @@ import (
 	"time"
 )
 
-const Version = "1.0.0"
+const Version = "1.1.0"
 
 const unreachable = "Couldn't reach the license server. Check your internet connection and try again."
 

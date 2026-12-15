@@ -69,7 +69,7 @@ jobs:
               "- Go: go get github.com/usepurple/sdks/go@v$VERSION" \
               "- Unity: Package Manager, https://github.com/usepurple/sdks.git?path=unity#$VERSION" \
               "- Unreal Engine: unzip $zip_name into your project's Plugins folder" \
-              "- WordPress: unzip $wp_zip into your plugin or theme" \
+              "- WordPress: composer require usepurple/wordpress:$VERSION, or unzip $wp_zip into your plugin or theme" \
               "- C and C++: the source below, or CMake find_package(purple)" \
               "" \
               "Docs: https://usepurple.dev/docs/" > "$RUNNER_TEMP/notes.md"

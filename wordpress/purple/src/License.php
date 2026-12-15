@@ -20,6 +20,7 @@ final class License {
 	private $id;
 	private $client = null;
 	private $state  = null;
+	private $forced = false;
 
 	public static function register( array $options ) {
 		$license = new self( $options );
@@ -404,7 +405,11 @@ final class License {
 				break;
 			case 'check':
 				$state  = $this->check();
-				$notice = $state['valid'] ? array( 'success', __( 'License checked: it’s active.', 'usepurple' ) ) : array( 'error', $this->reason_text( $state ) );
+				if ( $state['valid'] && ! empty( $state['offline'] ) ) {
+					$notice = array( 'warning', __( 'Couldn’t reach the license server, so this site is using its last check. The license is still active.', 'usepurple' ) );
+				} else {
+					$notice = $state['valid'] ? array( 'success', __( 'License checked: it’s active.', 'usepurple' ) ) : array( 'error', $this->reason_text( $state ) );
+				}
 				break;
 			case 'trial':
 				$state  = $this->start_trial();
@@ -442,7 +447,7 @@ final class License {
 		$notice = get_transient( $this->notice_key() );
 		if ( is_array( $notice ) && 2 === count( $notice ) ) {
 			delete_transient( $this->notice_key() );
-			printf( '<div class="notice notice-%s inline"><p>%s</p></div>', 'success' === $notice[0] ? 'success' : 'error', esc_html( $notice[1] ) );
+			printf( '<div class="notice notice-%s inline"><p>%s</p></div>', in_array( $notice[0], array( 'success', 'warning' ), true ) ? $notice[0] : 'error', esc_html( $notice[1] ) );
 		}
 		$state   = $this->state();
 		$saved   = $this->client()->load();
@@ -543,6 +548,18 @@ final class License {
 		return $result;
 	}
 
+	private function forced_check() {
+		if ( $this->forced || ! is_admin() || ! isset( $_GET['force-check'] ) || ! current_user_can( 'plugin' === $this->type ? 'update_plugins' : 'update_themes' ) ) {
+			return false;
+		}
+		global $pagenow;
+		if ( 'update-core.php' !== $pagenow ) {
+			return false;
+		}
+		$this->forced = true;
+		return true;
+	}
+
 	private function offer( array $result ) {
 		if ( ! $result['available'] || empty( $result['update'] ) || version_compare( $result['update']['version'], $this->version, '<=' ) ) {
 			return null;
@@ -561,7 +578,7 @@ final class License {
 		if ( ! is_object( $transient ) ) {
 			return $transient;
 		}
-		$update = $this->offer( $this->update_check() );
+		$update = $this->offer( $this->update_check( $this->forced_check() ) );
 		$item   = array(
 			'id'           => $this->o['product_id'],
 			'slug'         => $this->slug,
@@ -602,7 +619,7 @@ final class License {
 		if ( ! is_object( $transient ) ) {
 			return $transient;
 		}
-		$update = $this->offer( $this->update_check() );
+		$update = $this->offer( $this->update_check( $this->forced_check() ) );
 		$item   = array(
 			'theme'        => $this->slug,
 			'new_version'  => $update ? $update['version'] : $this->version,

@@ -18,7 +18,7 @@ keep working offline with signed replies, plus free trials, floating seats and a
 | [Go](go/) | Go 1.21+ apps and command-line tools | `go get github.com/usepurple/sdks/go` |
 | [Unity](unity/) | Unity 2021.3+ games and apps, Mono and IL2CPP | Package Manager: `https://github.com/usepurple/sdks.git?path=unity` |
 | [Unreal Engine](unreal/) | Unreal Engine 5.3+ games and apps, C++ and Blueprints | The zip on the [latest release](https://github.com/usepurple/sdks/releases/latest), or copy `unreal/Purple`, into your project's `Plugins/` |
-| [WordPress](wordpress/) | Premium WordPress plugins and themes: a license page in wp-admin and updates on the Updates screen. PHP 7.4+, WordPress 5.6+ | Copy `wordpress/purple` into your plugin or theme |
+| [WordPress](wordpress/) | Premium WordPress plugins and themes: a license page in wp-admin and updates on the Updates screen. PHP 7.4+, WordPress 5.6+ | `composer require usepurple/wordpress`, or copy `wordpress/purple` into your plugin or theme |
 
 Docs: [usepurple.dev/docs](https://usepurple.dev/docs/). Every SDK works the same way, described below, so an app can
 move between them, and they all pass the same test vectors in [`testdata/`](testdata/). Security reports:

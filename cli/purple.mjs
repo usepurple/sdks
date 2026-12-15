@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { open, readdir, readFile, stat, appendFile } from "node:fs/promises";
 import path from "node:path";
 
-export const VERSION = "1.0.0";
+export const VERSION = "1.1.0";
 export const DEFAULT_BASE = "https://api.usepurple.dev";
 
 const HELP = `purple ${VERSION}
@@ -30,7 +30,7 @@ A spec is a path or address, then optional settings, separated by commas:
   dist/MyApp-2.4.1.dmg
   "dist/MyApp-*.exe, arch=x64"
   "https://cdn.example.com/MyApp.AppImage, platform=linux, arch=x64, sha256=..."
-Settings: platform (mac, windows, linux or any), arch (universal, arm64, x64, x86 or any),
+Settings: platform (mac, windows, linux, wordpress or any), arch (universal, arm64, x64, x86 or any),
 min_os, ed_signature (Sparkle), and for links size and sha256. Platform and architecture are
 guessed from the file name when you leave them out.
 
@@ -138,7 +138,7 @@ export async function expandFiles(target) {
 }
 
 export function describe(meta) {
-  const p = { mac: "Mac", windows: "Windows", linux: "Linux", any: "every platform" }[meta.platform] ?? meta.platform;
+  const p = { mac: "Mac", windows: "Windows", linux: "Linux", wordpress: "WordPress", any: "every platform" }[meta.platform] ?? meta.platform;
   return meta.arch && meta.arch !== "any" ? `${p} ${meta.arch}` : p;
 }
 
@@ -197,7 +197,7 @@ async function uploadFile(api, release, spec, file, log) {
   if (!info || !info.isFile()) throw new Error(`${file} isn't a file.`);
   const filename = spec.filename || path.basename(file);
   const platform = spec.platform || guessPlatform(filename);
-  if (!platform) throw new Error(`Can't tell which platform ${filename} is for. Add platform=mac, windows or linux to its spec.`);
+  if (!platform) throw new Error(`Can't tell which platform ${filename} is for. Add platform=mac, windows, linux or wordpress to its spec.`);
   const meta = { platform, arch: spec.arch || guessArch(filename, platform), min_os: spec.min_os || null, ed_signature: spec.ed_signature || null };
   const started = await api.call("POST", `/releases/${release.id}/uploads`, { ...meta, filename, size: info.size });
   const fh = await open(file, "r");
@@ -228,7 +228,7 @@ async function addLink(api, release, spec, log) {
   if (url.protocol !== "https:") throw new Error(`${spec.target} should start with https://.`);
   const filename = spec.filename || decodeURIComponent(url.pathname.split("/").pop() || "");
   const platform = spec.platform || guessPlatform(filename);
-  if (!platform) throw new Error(`Can't tell which platform ${filename || spec.target} is for. Add platform=mac, windows or linux to its spec.`);
+  if (!platform) throw new Error(`Can't tell which platform ${filename || spec.target} is for. Add platform=mac, windows, linux or wordpress to its spec.`);
   const meta = { platform, arch: spec.arch || guessArch(filename, platform) };
   const body = { ...meta, url: url.href, filename: filename || undefined, size: spec.size ? Number(spec.size) : undefined, sha256: spec.sha256 || undefined, min_os: spec.min_os || undefined, ed_signature: spec.ed_signature || undefined };
   const done = await api.call("POST", `/releases/${release.id}/links`, body);

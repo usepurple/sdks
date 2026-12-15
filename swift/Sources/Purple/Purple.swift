@@ -206,7 +206,7 @@ public enum PurpleProxy: Sendable {
 }
 
 public final class Purple: @unchecked Sendable {
-    public static let sdkVersion = "1.0.0"
+    public static let sdkVersion = "1.1.0"
     public let productId: String
     public let publicKeys: [String]
     public let appVersion: String
