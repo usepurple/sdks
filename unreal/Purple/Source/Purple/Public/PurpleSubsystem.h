@@ -34,7 +34,7 @@ public:
 	 *  A license key an IT department sets for the whole company is used automatically (see ManagedKey). On Windows it
 	 *  is read from HKLM\SOFTWARE\Policies\<Company Name>\<Project Name>, from Project Settings, Description. */
 	UFUNCTION(BlueprintCallable, Category = "purple")
-	bool Configure(const FString& ProductId, const TArray<FString>& PublicKeys, const FString& AppVersion, const FString& ApiBase = TEXT(""), const FString& Proxy = TEXT(""));
+	bool Configure(const FString& ProductId, const TArray<FString>& PublicKeys, const FString& AppVersion, const FString& ApiBase = TEXT(""), const FString& Proxy = TEXT(""), bool bAntiDebug = false);
 
 	/** The license key IT set for this game on this computer, or empty. Check activates it silently. */
 	UFUNCTION(BlueprintPure, Category = "purple")

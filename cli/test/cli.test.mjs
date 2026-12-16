@@ -224,3 +224,48 @@ test("names gives every purple function a random name", async () => {
   assert.notStrictEqual(h.match(/purple_new (\w+)/)[1], other.match(/purple_new (\w+)/)[1]);
   assert.throws(() => namesHeader(["int main(void);"]), /No purple functions/);
 });
+
+test("protect runs each obfuscator with purple's settings", async () => {
+  const { protect, obfuscarConfig, proguardConfig, nuitkaArgs, guessKind, obfuscatorConfig } = await import("../protect.mjs");
+  const { cpSync } = await import("node:fs");
+  const dir = await mkdtemp(path.join(os.tmpdir(), "purple-protect-test-"));
+  await mkdir(path.join(dir, "app", "lib"), { recursive: true });
+  await writeFile(path.join(dir, "app", "main.js"), "const api = 'https://api.usepurple.dev';");
+  await writeFile(path.join(dir, "app", "lib", "a.cjs"), "module.exports = 1;");
+  await mkdir(path.join(dir, "app", "node_modules", "x"), { recursive: true });
+  await writeFile(path.join(dir, "app", "node_modules", "x", "i.js"), "module.exports = 2;");
+  const calls = [];
+  const run = (cmd, args) => {
+    calls.push([cmd, args]);
+    cpSync(args[2], args[4], { recursive: true });
+    return { status: 0 };
+  };
+  const logs = [];
+  await assert.rejects(() => protect({ paths: [path.join(dir, "app")], kind: "swift" }, { log: () => {}, run }), /--for/);
+  const res = await protect({ paths: [path.join(dir, "app")], kind: "electron", out: path.join(dir, "out") }, { log: (s) => logs.push(s), run });
+  assert.strictEqual(calls.length, 1);
+  assert.strictEqual(calls[0][0], "npx");
+  assert.match(calls[0][1][1], /^javascript-obfuscator@/);
+  assert.strictEqual(res.out, path.join(dir, "out"));
+  assert.deepStrictEqual(res.left.map((l) => l.split(" in ")[0]), ["usepurple.dev"]);
+  assert.match(logs.join("\n"), /Protecting 2 files/);
+  assert.strictEqual(obfuscatorConfig("node").transformObjectKeys, false);
+  assert.strictEqual(obfuscatorConfig("node").renameGlobals, false);
+  const xml = obfuscarConfig({ assembly: "bin/Release/net8.0/MyApp.dll", out: "protected" });
+  assert.match(xml, /<SkipNamespace name="UsePurple" \/>/);
+  assert.match(xml, /MyApp\.dll/);
+  assert.match(xml, /HideStrings" value="true"/);
+  const pro = proguardConfig({ jar: "app.jar", out: "app-protected.jar", main: "com.example.Main" });
+  assert.match(pro, /-keep class dev\.usepurple\.\*\* \{ public \*; \}/);
+  assert.match(pro, /-keep public class com\.example\.Main/);
+  assert.ok(nuitkaArgs({ script: "app.py", out: "protected" }).includes("--python-flag=no_docstrings"));
+  assert.strictEqual(guessKind("MyApp.dll"), "dotnet");
+  assert.strictEqual(guessKind("app.jar"), "java");
+  assert.strictEqual(guessKind("main.py"), "python");
+  const missing = (cmd) => ({ status: cmd === "obfuscar.console" || cmd === "proguard" || /python/.test(cmd) ? 1 : 0 });
+  for (const f of ["MyApp.dll", "app.jar", "main.py"]) await writeFile(path.join(dir, f), "x");
+  await assert.rejects(() => protect({ paths: [path.join(dir, "MyApp.dll")] }, { log: () => {}, run: missing }), /Obfuscar.GlobalTool/);
+  await assert.rejects(() => protect({ paths: [path.join(dir, "app.jar")] }, { log: () => {}, run: missing }), /ProGuard isn't installed/);
+  await assert.rejects(() => protect({ paths: [path.join(dir, "main.py")] }, { log: () => {}, run: missing }), /pip install nuitka/);
+  await rm(dir, { recursive: true, force: true });
+});

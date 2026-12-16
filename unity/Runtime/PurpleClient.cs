@@ -180,6 +180,25 @@ namespace UsePurple
         public void Remove() => text = null;
     }
 
+    internal static class Table
+    {
+        internal static readonly string Api = Reveal("33ba8df4f3037ae888bc925b852a69a4de8c9918f52721d28f");
+        internal static readonly string Licenses = Reveal("74b8c8abec5036a287bf9e06df");
+        internal static readonly string Trials = Reveal("74b8c8abf44b3ca685bfd40684387ea0");
+        internal static readonly string Updates = Reveal("74b8c8abf54931a69da988");
+        internal static readonly string Device = Reveal("2bbb8bf4ec5c78a38cba921695747ae591");
+        internal static readonly string Checkpoint = Reveal("2bbb8bf4ec5c78a481a9981e803665badfd39f45aa");
+
+        internal static string Reveal(string hex)
+        {
+            byte[] k = { 0x5b, 0xe1, 0xa7, 0x09, 0x3c, 0xd2, 0x4f, 0x8e, 0x91, 0x6b, 0x2d, 0x70, 0xc4, 0x3a, 0x9e, 0x15 };
+            var b = new byte[hex.Length / 2];
+            for (int i = 0; i < b.Length; i++)
+                b[i] = (byte)(Convert.ToByte(hex.Substring(i * 2, 2), 16) ^ k[i % k.Length] ^ ((i * 47) & 0xff));
+            return Encoding.UTF8.GetString(b);
+        }
+    }
+
     public sealed class PurpleOptions
     {
         /// <summary>From the product's page in the dashboard.</summary>
@@ -190,7 +209,7 @@ namespace UsePurple
         public string AppVersion { get; set; } = "";
         /// <summary>This build's release date (ISO), for keys that keep versions released before they expired.</summary>
         public string? AppReleasedAt { get; set; }
-        public string ApiBase { get; set; } = "https://api.usepurple.dev";
+        public string ApiBase { get; set; } = Table.Api;
         /// <summary>Shown in the dashboard. Defaults to the computer's name.</summary>
         public string? DeviceName { get; set; }
         /// <summary>Defaults to a file in %APPDATA%\purple (or the platform's equivalent).</summary>
@@ -547,7 +566,7 @@ namespace UsePurple
         public static bool IsStrictCheckpoint(string productId, string appVersion, string seed, string name)
         {
             using (var h = SHA256.Create())
-                return h.ComputeHash(Encoding.UTF8.GetBytes("purple-checkpoint-v1:" + productId + ":" + appVersion + ":" + seed + ":" + name))[0] < 128;
+                return h.ComputeHash(Encoding.UTF8.GetBytes(Table.Checkpoint + productId + ":" + appVersion + ":" + seed + ":" + name))[0] < 128;
         }
 
         public bool Checkpoint(string name, string? feature = null)
@@ -682,7 +701,7 @@ namespace UsePurple
         public static string DeviceIdFor(string productId, string machineId)
         {
             using (var sha = SHA256.Create())
-                return Hex(sha.ComputeHash(Encoding.UTF8.GetBytes("purple-device-v1:" + productId + ":" + machineId.Trim().ToLowerInvariant())));
+                return Hex(sha.ComputeHash(Encoding.UTF8.GetBytes(Table.Device + productId + ":" + machineId.Trim().ToLowerInvariant())));
         }
 
         /// <summary>The Mac's IOPlatformUUID, Windows' MachineGuid, or Linux's /etc/machine-id.</summary>
@@ -905,7 +924,7 @@ namespace UsePurple
                 foreach (var k in new[] { "nonce", "feature" })
                     if (extra.TryGetValue(k, out var v)) sb.Append(',').Append(Json.Quote(k)).Append(':').Append(Json.Quote(v));
             sb.Append('}');
-            var (status, j) = await PostJson("/v1/trials/start", sb.ToString(), ct).ConfigureAwait(false);
+            var (status, j) = await PostJson(Table.Trials, sb.ToString(), ct).ConfigureAwait(false);
             var block = Json.Obj(j, "purple");
             string? payload = Json.Str(block, "payload"), sig = Json.Str(block, "signature"), msg = Json.Str(j, "error");
             if (payload == null || sig == null)
@@ -959,7 +978,7 @@ namespace UsePurple
             try
             {
                 using (var content = new StringContent(sb.ToString(), Encoding.UTF8, "application/json"))
-                using (var res = await http.PostAsync(o.ApiBase + "/v1/licenses/" + kind, content, ct).ConfigureAwait(false))
+                using (var res = await http.PostAsync(o.ApiBase + Table.Licenses + kind, content, ct).ConfigureAwait(false))
                 {
                     var text = await res.Content.ReadAsStringAsync().ConfigureAwait(false);
                     try { return ((int)res.StatusCode, Json.Parse(text)); } catch { return (0, null); }
@@ -1150,7 +1169,7 @@ namespace UsePurple
             try
             {
                 using (var content = new StringContent(string.Join("&", q), Encoding.UTF8, "application/x-www-form-urlencoded"))
-                using (var res = await http.PostAsync(o.ApiBase + "/v1/updates", content, ct).ConfigureAwait(false))
+                using (var res = await http.PostAsync(o.ApiBase + Table.Updates, content, ct).ConfigureAwait(false))
                 {
                     status = (int)res.StatusCode;
                     var text = await res.Content.ReadAsStringAsync().ConfigureAwait(false);

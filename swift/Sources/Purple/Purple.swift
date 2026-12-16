@@ -202,6 +202,29 @@ public final class DefaultStore: PurpleStore {
     public func remove() { writeKey(nil); try? FileManager.default.removeItem(at: file) }
 }
 
+enum Table {
+    static let api = reveal("33ba8df4f3037ae888bc925b852a69a4de8c9918f52721d28f")
+    static let licenses = reveal("74b8c8abec5036a287bf9e06df")
+    static let trials = reveal("74b8c8abf44b3ca685bfd40684387ea0")
+    static let updates = reveal("74b8c8abf54931a69da988")
+    static let device = reveal("2bbb8bf4ec5c78a38cba921695747ae591")
+    static let checkpoint = reveal("2bbb8bf4ec5c78a481a9981e803665badfd39f45aa")
+
+    static func reveal(_ hex: String) -> String {
+        let k: [UInt8] = [0x5b, 0xe1, 0xa7, 0x09, 0x3c, 0xd2, 0x4f, 0x8e, 0x91, 0x6b, 0x2d, 0x70, 0xc4, 0x3a, 0x9e, 0x15]
+        var out: [UInt8] = []
+        var i = 0
+        var at = hex.startIndex
+        while at < hex.endIndex, let next = hex.index(at, offsetBy: 2, limitedBy: hex.endIndex) {
+            let b = UInt8(hex[at..<next], radix: 16) ?? 0
+            out.append(b ^ k[i % k.count] ^ UInt8((i * 47) & 0xff))
+            i += 1
+            at = next
+        }
+        return String(decoding: out, as: UTF8.self)
+    }
+}
+
 public enum SignatureProblem: String, Sendable {
     case unsigned
     case adHoc = "ad_hoc"
@@ -276,7 +299,7 @@ public final class Purple: @unchecked Sendable {
     ///   - publicKeys: Settings, Developers, Signing keys (base64). More than one while rotating.
     ///   - apiBase: your own domain if you connected one in Settings, Domain.
     public init(productId: String, publicKeys: [String], appVersion: String, appReleasedAt: String? = nil,
-                apiBase: URL = URL(string: "https://api.usepurple.dev")!, deviceName: String? = nil,
+                apiBase: URL? = nil, deviceName: String? = nil,
                 store: PurpleStore? = nil, timeout: TimeInterval = 10, session: URLSession? = nil,
                 now: @escaping () -> Date = Date.init, machineId: String? = nil,
                 managedKey: Bool = true, bundleId: String? = nil, proxy: PurpleProxy = .system, integrityCheck: Bool = true, vmCheck: Bool = true,
@@ -294,13 +317,14 @@ public final class Purple: @unchecked Sendable {
         self.publicKeys = publicKeys
         self.appVersion = appVersion
         self.appReleasedAt = appReleasedAt
-        var base = apiBase.absoluteString
+        let given = apiBase ?? URL(string: Table.api)!
+        var base = given.absoluteString
         while base.hasSuffix("/") { base.removeLast() }
         if base.hasSuffix("/v1") {
             base.removeLast(3)
             while base.hasSuffix("/") { base.removeLast() }
         }
-        self.apiBase = URL(string: base) ?? apiBase
+        self.apiBase = URL(string: base) ?? given
         self.deviceName = deviceName ?? Host.current().localizedName ?? "Mac"
         self.store = store ?? DefaultStore(productId: productId)
         if let session { self.session = session } else {
@@ -401,7 +425,7 @@ public final class Purple: @unchecked Sendable {
 
     /// The same in every purple SDK: hex SHA-256 of "purple-device-v1:{productId}:{machine id}".
     public static func deviceId(productId: String, machineId: String) -> String {
-        let s = "purple-device-v1:\(productId):\(machineId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())"
+        let s = "\(Table.device)\(productId):\(machineId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())"
         return SHA256.hash(data: Data(s.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
@@ -729,8 +753,8 @@ public final class Purple: @unchecked Sendable {
     }
 
     public static func isStrictCheckpoint(productId: String, appVersion: String, seed: String, name: String) -> Bool {
-        let digest = SHA256.hash(data: Data("purple-checkpoint-v1:\(productId):\(appVersion):\(seed):\(name)".utf8))
-        return digest.first.map { $0 < 128 } ?? false
+        let digest = SHA256.hash(data: Data("\(Table.checkpoint)\(productId):\(appVersion):\(seed):\(name)".utf8))
+        return Array(digest)[0] < 128
     }
 
     public static func debuggerAttached() -> Bool {
@@ -851,7 +875,7 @@ public final class Purple: @unchecked Sendable {
             if let extra { return await checkOnce(extra: extra) }
             return await check()
         }
-        var req = URLRequest(url: apiBase.appendingPathComponent("v1/trials/start"))
+        var req = URLRequest(url: apiBase.appendingPathComponent(String(Table.trials.dropFirst())))
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue("application/json", forHTTPHeaderField: "Accept")
@@ -886,7 +910,7 @@ public final class Purple: @unchecked Sendable {
         if kind != "deactivate", integrityCheck, let rep = Purple.integrityReport() { body["integrity"] = rep }
         if kind != "deactivate", vmCheck, let vm = Purple.vmReport() { body["vm"] = vm }
         body.merge(extra) { _, new in new }
-        var req = URLRequest(url: apiBase.appendingPathComponent("v1/licenses/\(kind)"))
+        var req = URLRequest(url: apiBase.appendingPathComponent(String(Table.licenses.dropFirst()) + kind))
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue("application/json", forHTTPHeaderField: "Accept")
@@ -1063,7 +1087,7 @@ public final class Purple: @unchecked Sendable {
 
     /// The Sparkle feed for this app, with the key when there is one (for products that only update licensed copies).
     public var sparkleFeedURL: URL {
-        var c = URLComponents(url: apiBase.appendingPathComponent("v1/updates/\(productId)/appcast.xml"), resolvingAgainstBaseURL: false)!
+        var c = URLComponents(url: apiBase.appendingPathComponent(String(Table.updates.dropFirst()) + "/\(productId)/appcast.xml"), resolvingAgainstBaseURL: false)!
         if let k = load().licenseKey { c.queryItems = [URLQueryItem(name: "license_key", value: k)] }
         return c.url!
     }
@@ -1084,7 +1108,7 @@ public final class Purple: @unchecked Sendable {
         if let k = s.licenseKey { q["license_key"] = k }
         if let i = s.instanceId { q["instance_id"] = i }
         func none(_ e: String) -> UpdateCheck { UpdateCheck(available: false, update: nil, channel: "stable", betaAllowed: s.betaAllowed ?? false, blockedVersion: nil, blockedMessage: nil, error: e) }
-        var req = URLRequest(url: apiBase.appendingPathComponent("v1/updates"))
+        var req = URLRequest(url: apiBase.appendingPathComponent(String(Table.updates.dropFirst())))
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")

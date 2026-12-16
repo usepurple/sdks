@@ -32,7 +32,26 @@
 #  include <sys/sysctl.h>
 #endif
 
-#define DEFAULT_API "https://api.usepurple.dev"
+static const char *pp_reveal(int which) {
+    static const char *hex[] = {"33ba8df4f3037ae888bc925b852a69a4de8c9918f52721d28f", "74b8c8abec5036a287bf9e06df", "74b8c8abf44b3ca685bfd40684387ea0", "74b8c8abf54931a69da988", "2bbb8bf4ec5c78a38cba921695747ae591", "2bbb8bf4ec5c78a481a9981e803665badfd39f45aa"};
+    static const unsigned char k[16] = {0x5b, 0xe1, 0xa7, 0x09, 0x3c, 0xd2, 0x4f, 0x8e, 0x91, 0x6b, 0x2d, 0x70, 0xc4, 0x3a, 0x9e, 0x15};
+    static char out[6][48];
+    static int done[6];
+    if (which < 0 || which > 5) return "";
+    if (!done[which]) {
+        const char *h = hex[which];
+        size_t i, n = strlen(h) / 2;
+        for (i = 0; i < n && i < sizeof out[0] - 1; i++) {
+            unsigned v = 0;
+            sscanf(h + i * 2, "%2x", &v);
+            out[which][i] = (char)(v ^ k[i % 16] ^ ((i * 47) & 0xff));
+        }
+        out[which][i] = 0;
+        done[which] = 1;
+    }
+    return out[which];
+}
+#define DEFAULT_API pp_reveal(0)
 #define DAY 86400LL
 
 struct purple_handle {
@@ -213,7 +232,7 @@ void purple_device_id_for(const char *product_id, const char *machine_id, char o
     low = (char *)malloc(n + 1);
     for (i = 0; i < n; i++) low[i] = (s[i] >= 'A' && s[i] <= 'Z') ? (char)(s[i] + 32) : s[i];
     pp_sha256_init(&c);
-    pp_sha256_update(&c, "purple-device-v1:", 17);
+    pp_sha256_update(&c, pp_reveal(4), strlen(pp_reveal(4)));
     pp_sha256_update(&c, product_id, strlen(product_id));
     pp_sha256_update(&c, ":", 1);
     pp_sha256_update(&c, low, n);
@@ -1177,7 +1196,7 @@ static long call_with(purple_t *p, const char *kind, const saved_t *s, long amou
         if (p->quiet) pp_buf_adds(&body, ",\"count_launch\":\"false\"");
     }
     pp_buf_adds(&body, "}");
-    snprintf(url, sizeof url, "%s/v1/licenses/%s", p->api_base, kind);
+    snprintf(url, sizeof url, "%s%s%s", p->api_base, pp_reveal(1), kind);
     status = http(p, "POST", url, body.s, &out);
     *reply = status ? pj_parse(out.s) : NULL;
     if (status && !*reply) status = 0;   /* not JSON: treat as unreachable */
@@ -1479,7 +1498,7 @@ static purple_state start_trial_inner(purple_t *p) {
     if (p->feature) { pp_buf_adds(&body, ",\"feature\":"); pp_buf_json_string(&body, p->feature); }
     if (p->nonce) { pp_buf_adds(&body, ",\"nonce\":"); pp_buf_json_string(&body, p->nonce); }
     pp_buf_adds(&body, "}");
-    snprintf(url, sizeof url, "%s/v1/trials/start", p->api_base);
+    snprintf(url, sizeof url, "%s%s", p->api_base, pp_reveal(2));
     status = http(p, "POST", url, body.s, &out);
     j = status ? pj_parse(out.s) : NULL;
     pp_buf_free(&body); pp_buf_free(&out);
@@ -1540,11 +1559,11 @@ int purple_verify(purple_t *p, const char *feature) {
 }
 
 int purple_is_strict_checkpoint(const char *product_id, const char *app_version, const char *seed, const char *name) {
-    static const char tag[] = "purple-checkpoint-v1:";
+    const char *tag = pp_reveal(5);
     pp_sha256 c;
     uint8_t h[32];
     pp_sha256_init(&c);
-    pp_sha256_update(&c, tag, sizeof tag - 1);
+    pp_sha256_update(&c, tag, strlen(tag));
     pp_sha256_update(&c, product_id ? product_id : "", strlen(product_id ? product_id : ""));
     pp_sha256_update(&c, ":", 1);
     pp_sha256_update(&c, app_version ? app_version : "", strlen(app_version ? app_version : ""));
@@ -1686,7 +1705,7 @@ purple_update purple_check_for_updates(purple_t *p, int beta, const char *platfo
     if (s.instance_id) { pp_buf_adds(&q, ",\"instance_id\":"); pp_buf_json_string(&q, s.instance_id); }
     pp_buf_adds(&q, "}");
     url = (char *)malloc(strlen(p->api_base) + 20);
-    sprintf(url, "%s/v1/updates", p->api_base);
+    sprintf(url, "%s%s", p->api_base, pp_reveal(3));
     status = http(p, "POST", url, q.s, &out);
     free(url); pp_buf_free(&q);
     if (!status) { copy(u.error, sizeof u.error, "Couldn't reach the update server."); pp_buf_free(&out); saved_free(&s); return u; }

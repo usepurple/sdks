@@ -12,7 +12,7 @@ public final class PurpleOptions {
     List<String> publicKeys = new ArrayList<>();
     String appVersion = "";
     String appReleasedAt;
-    String apiBase = "https://api.usepurple.dev";
+    String apiBase = Table.API;
     String deviceName;
     Store store;
     Duration timeout = Duration.ofSeconds(10);

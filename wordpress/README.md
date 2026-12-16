@@ -71,6 +71,7 @@ updates show for the theme.
 | `network` | Multisite: one license for the whole network. On by default when the plugin is network-activated. |
 | `capability` | Who can manage the license. Default `manage_options` (`manage_network_options` on a network). |
 | `api_base` | Your own domain from Settings, Domain, if you connected one. |
+| `anti_debug` | `true` makes strict checkpoints fail while a PHP debugger (Xdebug's step debugger, or phpdbg) is attached. Leave it off on your own development sites. |
 | `auto_updates` | `true` turns on automatic updates for your plugin or theme when it's installed. Buyers can still turn them off, and that choice is kept. |
 | `icons` | The icon on the Updates screen, like `array( '2x' => $url, '1x' => $url )`. Left out, files in your plugin's `assets` folder are used: `icon.svg`, `icon-256x256.png` and `icon-128x128.png`. `false` shows none. |
 | `banners` | The banner under View details, like `array( 'high' => $url, 'low' => $url )`. Left out, `banner-1544x500.png` and `banner-772x250.png` in `assets` are used. `false` shows none. |
@@ -96,6 +97,8 @@ your buyers' sites won't have Licensing by purple and only your code can turn pa
 | `has_feature( 'code' )` | Tier features you set in the dashboard. |
 | `check_feature( 'code' )` | Asks purple at the moment a premium feature is used, with a fresh one-time code that purple signs back, so an old reply played back doesn't count. When purple can't be reached, the saved reply decides. It calls purple, so use it on the action itself (an export, a sync), not on every page load. |
 | `verify( 'code' )` | Checks the saved signed reply again from scratch, and the feature when you pass one. Fast, so call it from several places that matter, not only once. |
+| `checkpoint( 'name', 'code' )` | A check to place in many parts of your plugin, each with its own name. It needs a valid license (and the feature, when you pass one), and in each version about half of the names also need no debugger attached when `anti_debug` is on. Which half changes with every version, and again when you press Move the checkpoints now on the product's Tamper checks page. |
+| `License::debugger_attached()` | Whether a PHP debugger is attached to this request. |
 | `protected_value( 'name' )` | Protected content, sealed for this site. |
 | `bundle()` | For a bundle key, the bundle it came from: `id`, `name`, `tier_id` and `tier`. `null` for a key made for this plugin alone. |
 | `activate( $key )`, `check()`, `deactivate()`, `start_trial()` | The same as the buttons on the license page. |

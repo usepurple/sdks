@@ -37,7 +37,25 @@ pub use business::{managed_license_key, proxy_for, ManagedKeyPlaces};
 
 /// This crate's version, sent to purple in the User-Agent.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
-const DEFAULT_API: &str = "https://api.usepurple.dev";
+fn reveal(hex: &str) -> String {
+    const K: [u8; 16] = [0x5b, 0xe1, 0xa7, 0x09, 0x3c, 0xd2, 0x4f, 0x8e, 0x91, 0x6b, 0x2d, 0x70, 0xc4, 0x3a, 0x9e, 0x15];
+    let b: Vec<u8> = (0..hex.len() / 2)
+        .map(|i| u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).unwrap_or(0) ^ K[i % K.len()] ^ ((i * 47) & 0xff) as u8)
+        .collect();
+    String::from_utf8_lossy(&b).into_owned()
+}
+
+fn table(i: usize) -> &'static str {
+    static T: OnceLock<[String; 6]> = OnceLock::new();
+    &T.get_or_init(|| [
+        reveal("33ba8df4f3037ae888bc925b852a69a4de8c9918f52721d28f"),
+        reveal("74b8c8abec5036a287bf9e06df"),
+        reveal("74b8c8abf44b3ca685bfd40684387ea0"),
+        reveal("74b8c8abf54931a69da988"),
+        reveal("2bbb8bf4ec5c78a38cba921695747ae591"),
+        reveal("2bbb8bf4ec5c78a481a9981e803665badfd39f45aa"),
+    ])[i]
+}
 const DAY_MS: i64 = 86_400_000;
 const UNREACHABLE: &str = "Couldn't reach the license server. Check your internet connection and try again.";
 
@@ -473,7 +491,7 @@ impl Config {
             public_keys: public_keys.into_iter().map(Into::into).collect(),
             app_version: app_version.into(),
             app_released_at: None,
-            api_base: DEFAULT_API.to_string(),
+            api_base: table(0).to_string(),
             device_name: computer_name(),
             store: None,
             machine_id: None,
@@ -566,7 +584,7 @@ pub fn verify_signature<K: AsRef<str>>(payload: &str, signature: &str, public_ke
 }
 
 pub fn is_strict_checkpoint(product_id: &str, app_version: &str, seed: &str, name: &str) -> bool {
-    Sha256::digest(format!("purple-checkpoint-v1:{product_id}:{app_version}:{seed}:{name}").as_bytes())[0] < 128
+    Sha256::digest(format!("{}{product_id}:{app_version}:{seed}:{name}", table(5)).as_bytes())[0] < 128
 }
 
 #[cfg(windows)]
@@ -753,7 +771,7 @@ pub fn decode_payload(payload: &str) -> Option<License> {
 
 /// The same on every purple SDK: hex SHA-256 of "purple-device-v1:{product_id}:{machine id}".
 pub fn device_id_for(product_id: &str, machine_id: &str) -> String {
-    let h = Sha256::digest(format!("purple-device-v1:{}:{}", product_id, machine_id.trim().to_lowercase()).as_bytes());
+    let h = Sha256::digest(format!("{}{}:{}", table(4), product_id, machine_id.trim().to_lowercase()).as_bytes());
     h.iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -994,7 +1012,7 @@ impl Purple {
         }
         if let Some(a) = amount { body["amount"] = json!(a.to_string()); }
         for (k, v) in extra { body[k] = v.clone(); }
-        self.post(&format!("/v1/licenses/{kind}"), body)
+        self.post(&format!("{}{kind}", table(1)), body)
     }
 
     /// Decide from a signed payload. Also records the latest time seen (to notice a clock turned back).
@@ -1248,7 +1266,7 @@ impl Purple {
         let mut body = json!({ "product_id": c.product_id, "fingerprint": self.device_id(), "instance_name": c.device_name, "app_version": c.app_version });
         if c.vm_check { if let Some(vm) = vm_report() { body["vm"] = json!(vm); } }
         for k in ["nonce", "feature"] { if let Some(v) = extra.get(k) { body[k] = v.clone(); } }
-        let (status, j) = match self.post("/v1/trials/start", body) {
+        let (status, j) = match self.post(table(2), body) {
             Reply::Got(code, j) => (code, j),
             Reply::Unreachable => {
                 drop(_g);
@@ -1423,7 +1441,7 @@ impl Purple {
         let mut body = json!({ "product_id": c.product_id, "version": c.app_version, "platform": plat, "arch": ar, "channel": channel });
         if let Some(k) = &st.license_key { body["license_key"] = json!(k); }
         if let Some(i) = &st.instance_id { body["instance_id"] = json!(i); }
-        let req = self.inner.agent.post(&format!("{}/v1/updates", c.api_base)).set("Accept", "application/json");
+        let req = self.inner.agent.post(&format!("{}{}", c.api_base, table(3))).set("Accept", "application/json");
         let resp = match req.send_json(body) {
             Ok(r) => r,
             Err(ureq::Error::Status(_, r)) => r,

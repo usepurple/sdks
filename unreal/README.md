@@ -114,8 +114,8 @@ if (!Purple->Verify()) { ShowLicenseScreen(); return; }
 A checkpoint is a check like the one above that also moves with every release. Give each one its own name. Each
 version of the game picks about half of the names to also check that the game's signature is intact. A crack made for
 one version misses the strict checks of the next, and Move the checkpoints now, on the product's Tamper checks page,
-changes the set without a release. `DebuggerAttached()` tells you when a debugger is attached, and both are Blueprint
-nodes.
+changes the set without a release. Pass `true` as Configure's last setting (`bAntiDebug`) and strict checkpoints also
+fail while a debugger is attached. `DebuggerAttached()` asks directly, and both are Blueprint nodes.
 
 ```cpp
 if (!Purple->Checkpoint(TEXT("export"), TEXT("export_pdf"))) { ShowLicenseWindow(); return; }

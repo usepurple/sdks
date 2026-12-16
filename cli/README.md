@@ -76,4 +76,28 @@ cc -include purple_names.h ...
 
 With MSVC, use `/FI purple_names.h` instead of `-include`.
 
+## Protect a build
+
+`purple protect` runs a proven, free obfuscator on your finished build, with settings that keep purple working, then
+tells you if any telltale licensing text is still readable in it. Run it before you sign, and sign the protected build.
+
+```sh
+npx @usepurple/cli protect dist --for electron
+npx @usepurple/cli protect bin/Release/net8.0/MyApp.dll
+npx @usepurple/cli protect build/libs/myapp.jar --main com.example.Main
+npx @usepurple/cli protect main.py
+```
+
+| Build | Tool | Install once |
+| --- | --- | --- |
+| Node and Electron (`--for node` or `electron`): a `.js`, `.cjs` or `.mjs` file, or a folder | javascript-obfuscator | Nothing, it's fetched with npx |
+| .NET and Unity (Mono builds) (`--for dotnet`): a `.dll` or `.exe` | Obfuscar | `dotnet tool install --global Obfuscar.GlobalTool` |
+| Java (`--for java`): a `.jar` | ProGuard | From its GitHub releases, or `brew install proguard` |
+| Python (`--for python`): the main `.py` file | Nuitka | `python -m pip install nuitka` (on Linux, also `patchelf`) |
+
+The protected build goes beside the original with `-protected` in its name, or where `--out` says. Each tool leaves
+purple's own names alone (the `UsePurple` namespace, `dev.usepurple` classes, JSON field names), so licensing keeps
+working. Android apps don't need this: R8 runs in every release build, and purple's library brings its own rules. For
+Swift, C and C++, strip symbols and use `purple names`.
+
 Guide: [usepurple.dev/docs/guides/ci-uploads](https://usepurple.dev/docs/guides/ci-uploads/).

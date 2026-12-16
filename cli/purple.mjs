@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { open, readdir, readFile, stat, appendFile, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { protect } from "./protect.mjs";
 
 export const VERSION = "1.3.0";
 export const DEFAULT_BASE = "https://api.usepurple.dev";
@@ -14,6 +15,7 @@ Usage:
   purple builds add <version> <app> [<app>...] --product <id> [--os <system>] [--label <text>]
   purple checkpoints <version> <name> [<name>...] --product <id> [--seed <seed>]
   purple names <file> [<file>...] [--out <file>]
+  purple protect <build> --for <kind> [--out <path>] [--main <class>]
 
 Options:
   --product <id>        The product's ID, from its page in the dashboard.
@@ -45,6 +47,14 @@ vendor/monocypher/monocypher.h), then compile the SDK and your app with it: -inc
 (GCC and Clang) or /FI purple_names.h (MSVC). Make a new one each release.
   --out <file>          Where to write it. Defaults to the screen.
 
+protect runs a proven obfuscator on your finished build, with settings that keep purple working:
+  --for <kind>          node or electron (a .js file or a folder, with javascript-obfuscator), dotnet
+                        (a .dll or .exe, with Obfuscar), java (a .jar, with ProGuard) or python (the
+                        main .py file, compiled with Nuitka). Guessed from the file when left out.
+  --out <path>          Where the protected build goes. Defaults to a -protected copy beside it.
+  --main <class>        java: your main class, so it keeps its name.
+It protects before signing: sign and notarize the protected build, not the original.
+
 A spec is a path or address, then optional settings, separated by commas:
   dist/MyApp-2.4.1.dmg
   "dist/MyApp-*.exe, arch=x64"
@@ -61,7 +71,7 @@ and PURPLE_API_BASE.`;
 const truthy = (v) => /^(1|true|yes|on)$/i.test(String(v ?? "").trim());
 const lines = (v) => String(v ?? "").split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
 
-const KNOWN = ["product", "channel", "build", "notes", "notes-file", "file", "link", "rollout", "api", "publish", "replace", "help", "version", "os", "label", "seed", "out"];
+const KNOWN = ["product", "channel", "build", "notes", "notes-file", "file", "link", "rollout", "api", "publish", "replace", "help", "version", "os", "label", "seed", "out", "for", "main"];
 
 export function parseArgs(argv, env = {}) {
   const o = { files: [], links: [] };
@@ -93,6 +103,8 @@ export function parseArgs(argv, env = {}) {
       case "label": o.label = value; break;
       case "seed": o.seed = value; break;
       case "out": o.out = value; break;
+      case "for": o.kind = value; break;
+      case "main": o.main = value; break;
       default: throw new Error(`Unknown option --${name}. Run purple --help.`);
     }
   }
@@ -104,7 +116,7 @@ export function parseArgs(argv, env = {}) {
   } else if (o.command === "checkpoints") {
     o.version = rest[1] ?? env.PURPLE_VERSION;
     o.names = rest.slice(2);
-  } else if (o.command === "names") {
+  } else if (o.command === "names" || o.command === "protect") {
     o.paths = rest.slice(1);
   } else {
     o.version = rest[1] ?? env.PURPLE_VERSION;
@@ -438,6 +450,7 @@ export async function main(argv, env = process.env) {
   if (o.command === "builds") { await addBuilds(o); return 0; }
   if (o.command === "checkpoints") { await checkpoints(o); return 0; }
   if (o.command === "names") { await names(o); return 0; }
+  if (o.command === "protect") { await protect(o); return 0; }
   if (o.command !== "release") throw new Error(`Unknown command "${o.command}". Run purple --help.`);
   const rel = await release(o);
   if (env.GITHUB_OUTPUT) await appendFile(env.GITHUB_OUTPUT, `release-id=${rel.id}\nstatus=${rel.status}\n`);

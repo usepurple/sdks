@@ -42,7 +42,18 @@ __all__ = [
     "is_strict_checkpoint", "debugger_attached",
 ]
 
-DEFAULT_API = "https://api.usepurple.dev"
+def _reveal(hex_text: str) -> str:
+    k = (0x5b, 0xe1, 0xa7, 0x09, 0x3c, 0xd2, 0x4f, 0x8e, 0x91, 0x6b, 0x2d, 0x70, 0xc4, 0x3a, 0x9e, 0x15)
+    return bytes(b ^ k[i % len(k)] ^ ((i * 47) & 0xFF) for i, b in enumerate(bytes.fromhex(hex_text))).decode("utf-8")
+
+
+_API = _reveal("33ba8df4f3037ae888bc925b852a69a4de8c9918f52721d28f")
+_LICENSES = _reveal("74b8c8abec5036a287bf9e06df")
+_TRIALS = _reveal("74b8c8abf44b3ca685bfd40684387ea0")
+_UPDATES = _reveal("74b8c8abf54931a69da988")
+_DEVICE = _reveal("2bbb8bf4ec5c78a38cba921695747ae591")
+_CHECKPOINT = _reveal("2bbb8bf4ec5c78a481a9981e803665badfd39f45aa")
+DEFAULT_API = _API
 _DAY_MS = 86_400_000
 _UNREACHABLE = "Couldn't reach the license server. Check your internet connection and try again."
 
@@ -364,8 +375,8 @@ def decode_payload(payload: str) -> Optional[License]:
 
 
 def device_id_for(product_id: str, machine_id: str) -> str:
-    """The same on every purple SDK: hex SHA-256 of "purple-device-v1:{product_id}:{machine id}"."""
-    return hashlib.sha256(f"purple-device-v1:{product_id}:{machine_id.strip().lower()}".encode("utf-8")).hexdigest()
+    """The same on every purple SDK."""
+    return hashlib.sha256(f"{_DEVICE}{product_id}:{machine_id.strip().lower()}".encode("utf-8")).hexdigest()
 
 
 def raw_machine_id() -> str:
@@ -611,7 +622,7 @@ def open_sealed(device_secret: str, instance_id: str, sealed: Dict[str, Any]) ->
 
 
 def is_strict_checkpoint(product_id: str, app_version: str, seed: str, name: str) -> bool:
-    return hashlib.sha256(f"purple-checkpoint-v1:{product_id}:{app_version}:{seed}:{name}".encode("utf-8")).digest()[0] < 128
+    return hashlib.sha256(f"{_CHECKPOINT}{product_id}:{app_version}:{seed}:{name}".encode("utf-8")).digest()[0] < 128
 
 
 def debugger_attached() -> bool:
@@ -798,7 +809,7 @@ class Purple:
                 if vm:
                     body["vm"] = vm
         body.update(extra or {})
-        return self._request("POST", f"{self.api_base}/v1/licenses/{kind}", body)
+        return self._request("POST", f"{self.api_base}{_LICENSES}{kind}", body)
 
     def _device_secret(self, s: Dict[str, Any]) -> str:
         """This copy's own secret (32 bytes, base64url), made once and kept with the saved state."""
@@ -1028,7 +1039,7 @@ class Purple:
             for k in ("nonce", "feature"):
                 if extra and extra.get(k):
                     trial_body[k] = extra[k]
-            r = self._request("POST", f"{self.api_base}/v1/trials/start", trial_body)
+            r = self._request("POST", f"{self.api_base}{_TRIALS}", trial_body)
             if r is None:
                 return self.status() if s.get("trial") else LicenseState(valid=False, reason=Reason.SERVER, message=_UNREACHABLE, offline=True)
             status, j = r
@@ -1197,7 +1208,7 @@ class Purple:
         def none(err: str) -> UpdateCheck:
             return UpdateCheck(available=False, update=None, channel="stable", beta_allowed=bool(s.get("beta_allowed")), error=err)
 
-        r = self._request("POST", f"{self.api_base}/v1/updates", q)
+        r = self._request("POST", f"{self.api_base}{_UPDATES}", q)
         if r is None:
             return none("Couldn't reach the update server.")
         status, j = r

@@ -8,7 +8,7 @@ import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Purple, MemoryStore, FileStore, verifySignature, deviceIdFor, decodePayload, vmClassify, compareVersions, integrityReport, isStrictCheckpoint, debuggerAttached } from "../dist/index.js";
+import { Purple, MemoryStore, FileStore, verifySignature, deviceIdFor, decodePayload, vmClassify, compareVersions, integrityReport, isStrictCheckpoint, debuggerAttached, windowsDebuggerScript } from "../dist/index.js";
 
 const V = JSON.parse(readFileSync(new URL("../../testdata/vectors.json", import.meta.url), "utf8"));
 const fixPath = new URL("./.fixture.json", import.meta.url);
@@ -139,6 +139,7 @@ test("shared vector: rotating checkpoints", () => {
   const empty = new Purple({ productId: "prod_test", publicKeys: [f.public_key], appVersion: "2.4.1", store: new MemoryStore(), machineId: "abc-123", fetch: fetchFn, vmCheck: false });
   assert.equal(empty.checkpoint("save"), false);
   assert.equal(debuggerAttached(), false);
+  assert.match(windowsDebuggerScript(4242), /CheckRemoteDebuggerPresent\(\[System\.Diagnostics\.Process\]::GetProcessById\(4242\)\.Handle, \[ref\]\$on\)/);
 });
 test("shared vector: virtual machines", () => {
   for (const c of V.vm.cases) assert.equal(vmClassify(c.vendor, c.product, c.hypervisor), c.vm, JSON.stringify(c));

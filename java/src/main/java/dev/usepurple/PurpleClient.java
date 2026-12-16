@@ -84,7 +84,7 @@ public final class PurpleClient implements AutoCloseable {
     }
 
     static String normalizeApiBase(String base) {
-        String b = base == null || base.isEmpty() ? "https://api.usepurple.dev" : base;
+        String b = base == null || base.isEmpty() ? Table.API : base;
         while (b.endsWith("/")) b = b.substring(0, b.length() - 1);
         if (b.endsWith("/v1")) {
             b = b.substring(0, b.length() - 3);
@@ -428,7 +428,7 @@ public final class PurpleClient implements AutoCloseable {
     }
 
     public static boolean isStrictCheckpoint(String productId, String appVersion, String seed, String name) {
-        return (sha256(("purple-checkpoint-v1:" + productId + ":" + appVersion + ":" + seed + ":" + name).getBytes(StandardCharsets.UTF_8))[0] & 0xff) < 128;
+        return (sha256((Table.CHECKPOINT + productId + ":" + appVersion + ":" + seed + ":" + name).getBytes(StandardCharsets.UTF_8))[0] & 0xff) < 128;
     }
 
     public boolean checkpoint(String name) { return checkpoint(name, null); }
@@ -459,11 +459,38 @@ public final class PurpleClient implements AutoCloseable {
                 if (s.startsWith("-agentlib:jdwp") || s.startsWith("-Xrunjdwp") || s.startsWith("-agentpath:") && s.contains("jdwp")) return true;
             }
         } catch (Throwable ignored) { }
+        String os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
+        try {
+            if (os.contains("win")) return windowsDebugger();
+            if (os.contains("mac")) return output("/bin/ps", "-o", "stat=", "-p", String.valueOf(ownPid())).contains("X");
+        } catch (Throwable ignored) { }
         try {
             for (String line : Files.readAllLines(new File("/proc/self/status").toPath(), StandardCharsets.UTF_8))
                 if (line.startsWith("TracerPid:")) return !line.substring(10).trim().equals("0");
         } catch (Throwable ignored) { }
         return false;
+    }
+
+    private static long windowsDebuggerAt;
+    private static boolean windowsDebuggerOn;
+
+    static String windowsDebuggerScript(long pid) {
+        return "$t = Add-Type -PassThru -Name PurpleDbg -Namespace PurpleDbg -MemberDefinition '[DllImport(\"kernel32.dll\")] public static extern bool CheckRemoteDebuggerPresent(IntPtr h, ref bool p);'; "
+            + "$on = $false; [void]$t::CheckRemoteDebuggerPresent([System.Diagnostics.Process]::GetProcessById(" + pid + ").Handle, [ref]$on); Write-Output $on";
+    }
+
+    private static synchronized boolean windowsDebugger() throws Exception {
+        long now = System.currentTimeMillis();
+        if (windowsDebuggerAt != 0 && now - windowsDebuggerAt < 60_000) return windowsDebuggerOn;
+        windowsDebuggerOn = output("powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", Base64.getEncoder().encodeToString(windowsDebuggerScript(ownPid()).getBytes(StandardCharsets.UTF_16LE))).toLowerCase(Locale.ROOT).contains("true");
+        windowsDebuggerAt = now;
+        return windowsDebuggerOn;
+    }
+
+    private static long ownPid() throws Exception {
+        Class<?> ph = Class.forName("java.lang.ProcessHandle");
+        Object me = ph.getMethod("current").invoke(null);
+        return (Long) ph.getMethod("pid").invoke(me);
     }
 
     private final Object refreshGate = new Object();
@@ -549,7 +576,7 @@ public final class PurpleClient implements AutoCloseable {
     }
 
     public static String deviceIdFor(String productId, String machineId) {
-        return hex(sha256(("purple-device-v1:" + productId + ":" + machineId.trim().toLowerCase(Locale.ROOT)).getBytes(StandardCharsets.UTF_8)));
+        return hex(sha256((Table.DEVICE + productId + ":" + machineId.trim().toLowerCase(Locale.ROOT)).getBytes(StandardCharsets.UTF_8)));
     }
 
     public static String rawMachineId() {
@@ -774,7 +801,7 @@ public final class PurpleClient implements AutoCloseable {
         if (vm != null) sb.append(",\"vm\":").append(Json.quote(vm));
         if (extra != null) for (String k : new String[] { "nonce", "feature" }) if (extra.get(k) != null) sb.append(',').append(Json.quote(k)).append(':').append(Json.quote(extra.get(k)));
         sb.append('}');
-        Reply r = post("/v1/trials/start", sb.toString(), "application/json");
+        Reply r = post(Table.TRIALS, sb.toString(), "application/json");
         Map<String, Object> block = Json.obj(r.json, "purple");
         String payload = Json.str(block, "payload");
         String sig = Json.str(block, "signature");
@@ -924,7 +951,7 @@ public final class PurpleClient implements AutoCloseable {
         if (kind.equals("use")) sb.append(",\"amount\":").append(Json.quote(Long.toString(amount)));
         if (extra != null) for (Map.Entry<String, String> e : extra.entrySet()) sb.append(',').append(Json.quote(e.getKey())).append(':').append(Json.quote(e.getValue()));
         sb.append('}');
-        return post("/v1/licenses/" + kind, sb.toString(), "application/json");
+        return post(Table.LICENSES + kind, sb.toString(), "application/json");
     }
 
     public LicenseState activate(String licenseKey) { return afterCheck(activateOnce(licenseKey), false); }
@@ -1148,7 +1175,7 @@ public final class PurpleClient implements AutoCloseable {
         int status;
         HttpURLConnection c = null;
         try {
-            c = open(o.apiBase + "/v1/updates");
+            c = open(o.apiBase + Table.UPDATES);
             c.setRequestMethod("POST");
             c.setDoOutput(true);
             c.setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=utf-8");

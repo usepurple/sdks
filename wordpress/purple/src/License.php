@@ -61,6 +61,7 @@ final class License {
 				'icons'        => null,
 				'banners'      => null,
 				'auto_updates' => false,
+				'anti_debug'   => false,
 			),
 			$options
 		);
@@ -117,6 +118,7 @@ final class License {
 					'instance_name' => $site,
 					'timeout'       => $this->o['timeout'],
 					'managed_key'   => $this->managed_key(),
+					'anti_debug'    => (bool) $this->o['anti_debug'],
 				),
 				new OptionStore( 'purple_license_' . $this->id, $this->network ),
 				array( __CLASS__, 'http' ),
@@ -198,6 +200,14 @@ final class License {
 
 	public function verify( $feature = null ) {
 		return $this->client()->verify( $feature );
+	}
+
+	public function checkpoint( $name, $feature = null ) {
+		return $this->client()->checkpoint( $name, $feature );
+	}
+
+	public static function debugger_attached() {
+		return Client::debugger_attached();
 	}
 
 	public function features() {

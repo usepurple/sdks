@@ -227,6 +227,11 @@ expect( 'a reply with another nonce never counts', ! $own->check_feature( $nv['f
 unset( $api->replies['/v1/licenses/validate'] );
 expect( 'offline, the saved reply decides', $own->check_feature( $nv['feature'] ) && ! $own->check_feature( $nv['missing_feature'] ) );
 expect( 'verify checks the saved reply and the feature', $own->verify() && $own->verify( $nv['feature'] ) && ! $own->verify( $nv['missing_feature'] ) );
+expect( 'checkpoints need a valid license and their feature', $own->checkpoint( 'save' ) && $own->checkpoint( 'render', $nv['feature'] ) && ! $own->checkpoint( 'render', $nv['missing_feature'] ) && ! $own->checkpoint( '' ) );
+foreach ( $vectors['checkpoints']['cases'] as $cp ) {
+	expect( "checkpoint {$cp['version']} {$cp['name']} matches the shared vector", Client::is_strict_checkpoint( $vectors['checkpoints']['productId'], $cp['version'], $cp['seed'], $cp['name'] ) === $cp['strict'] );
+}
+expect( 'no debugger is attached to the tests', ! Client::debugger_attached() );
 $api->replies['/v1/licenses/validate'] = array(
 	'status' => 404,
 	'json'   => array(

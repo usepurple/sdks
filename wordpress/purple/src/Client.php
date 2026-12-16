@@ -25,6 +25,7 @@ final class Client {
 	private $now;
 	private $device = null;
 	private $extra = array();
+	private $anti_debug = false;
 
 	public function __construct( array $options, Store $store, callable $http, $now = null ) {
 		foreach ( array( 'product_id', 'public_keys', 'app_version', 'machine_id' ) as $required ) {
@@ -46,6 +47,7 @@ final class Client {
 		$this->machine_id    = (string) $options['machine_id'];
 		$this->timeout       = isset( $options['timeout'] ) ? max( 1, (int) $options['timeout'] ) : 10;
 		$this->managed_key   = isset( $options['managed_key'] ) && is_string( $options['managed_key'] ) ? trim( $options['managed_key'] ) : '';
+		$this->anti_debug    = ! empty( $options['anti_debug'] );
 		$this->store         = $store;
 		$this->http          = $http;
 		$this->now           = is_callable( $now ) ? $now : function () {
@@ -554,6 +556,36 @@ final class Client {
 			return false;
 		}
 		return null === $feature || self::has_code( $state, $feature );
+	}
+
+	public static function is_strict_checkpoint( $product_id, $app_version, $seed, $name ) {
+		return ord( hash( 'sha256', "purple-checkpoint-v1:{$product_id}:{$app_version}:{$seed}:{$name}", true )[0] ) < 128;
+	}
+
+	public static function debugger_attached() {
+		if ( 'phpdbg' === PHP_SAPI ) {
+			return true;
+		}
+		if ( function_exists( 'xdebug_is_debugger_active' ) && xdebug_is_debugger_active() ) {
+			return true;
+		}
+		if ( extension_loaded( 'xdebug' ) && ! function_exists( 'xdebug_is_debugger_active' ) && ini_get( 'xdebug.remote_enable' ) ) {
+			return true;
+		}
+		return false;
+	}
+
+	public function checkpoint( $name, $feature = null ) {
+		$name = (string) $name;
+		if ( '' === $name || ! $this->verify( $feature ) ) {
+			return false;
+		}
+		$state = $this->status();
+		$seed  = isset( $state['license']['check_seed'] ) && is_string( $state['license']['check_seed'] ) ? $state['license']['check_seed'] : '';
+		if ( ! self::is_strict_checkpoint( $this->product_id, $this->app_version, $seed, $name ) ) {
+			return true;
+		}
+		return ! ( $this->anti_debug && self::debugger_attached() );
 	}
 
 	public function bundle() {

@@ -8,7 +8,7 @@
   "bin": { "purple": "bin/purple.mjs" },
   "main": "./purple.mjs",
   "exports": { ".": "./purple.mjs" },
-  "files": ["bin", "purple.mjs", "README.md"],
+  "files": ["bin", "purple.mjs", "protect.mjs", "README.md"],
   "engines": { "node": ">=18.17" },
   "scripts": {
     "test": "node --test test/*.test.mjs"

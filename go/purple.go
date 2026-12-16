@@ -355,7 +355,7 @@ func (c *Client) APIBase() string { return c.o.APIBase }
 
 func normalizeAPIBase(b string) string {
 	if b == "" {
-		b = "https://api.usepurple.dev"
+		b = tableAPI
 	}
 	b = strings.TrimRight(b, "/")
 	if strings.HasSuffix(b, "/v1") {
@@ -423,7 +423,7 @@ func VerifySignature(payload, signature string, publicKeys []string) bool {
 }
 
 func DeviceIDFor(productID, machineID string) string {
-	sum := sha256.Sum256([]byte("purple-device-v1:" + productID + ":" + strings.ToLower(strings.TrimSpace(machineID))))
+	sum := sha256.Sum256([]byte(tableDevice + productID + ":" + strings.ToLower(strings.TrimSpace(machineID))))
 	return hex.EncodeToString(sum[:])
 }
 
@@ -752,7 +752,7 @@ func (c *Client) Verify(feature ...string) bool {
 }
 
 func IsStrictCheckpoint(productID, appVersion, seed, name string) bool {
-	h := sha256.Sum256([]byte("purple-checkpoint-v1:" + productID + ":" + appVersion + ":" + seed + ":" + name))
+	h := sha256.Sum256([]byte(tableCheckpoint + productID + ":" + appVersion + ":" + seed + ":" + name))
 	return h[0] < 128
 }
 
@@ -979,7 +979,7 @@ func (c *Client) call(ctx context.Context, kind string, s saved, amount int64, e
 			body[k] = v
 		}
 	}
-	return c.postJSON(ctx, "/v1/licenses/"+kind, body)
+	return c.postJSON(ctx, tableLicenses+kind, body)
 }
 
 func (c *Client) StartTrial(ctx context.Context) LicenseState {
@@ -1005,7 +1005,7 @@ func (c *Client) startTrial(ctx context.Context, extra map[string]string) Licens
 			trialBody[k] = v
 		}
 	}
-	r := c.postJSON(ctx, "/v1/trials/start", trialBody)
+	r := c.postJSON(ctx, tableTrials, trialBody)
 	block := r.obj("purple")
 	payload, sig, msg := optStr(block, "payload"), optStr(block, "signature"), r.str("error")
 	if payload == "" || sig == "" {
@@ -1377,7 +1377,7 @@ func (c *Client) CheckForUpdates(ctx context.Context, opts UpdateOptions) Update
 		q.Set("instance_id", s.InstanceID)
 	}
 	out := UpdateCheck{Channel: "stable", BetaAllowed: s.BetaAllowed != nil && *s.BetaAllowed}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.o.APIBase+"/v1/updates", strings.NewReader(q.Encode()))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.o.APIBase+tableUpdates, strings.NewReader(q.Encode()))
 	if err != nil {
 		out.Error = "Couldn't reach the update server."
 		return out

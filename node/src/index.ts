@@ -21,7 +21,21 @@ export { managedLicenseKey, proxyFor } from "./business.js";
 
 export const VERSION = "1.3.0";
 const BAD_KEY = "purple: a public key isn't a purple signing key. Copy it again from Settings, Developers, Signing keys.";
-const DEFAULT_API = "https://api.usepurple.dev";
+export function reveal(hex: string): string {
+  const k = [0x5b, 0xe1, 0xa7, 0x09, 0x3c, 0xd2, 0x4f, 0x8e, 0x91, 0x6b, 0x2d, 0x70, 0xc4, 0x3a, 0x9e, 0x15];
+  const b = Buffer.from(hex, "hex");
+  for (let i = 0; i < b.length; i++) b[i] = b[i]! ^ k[i % k.length]! ^ ((i * 47) & 0xff);
+  return b.toString("utf8");
+}
+const T = {
+  api: reveal("33ba8df4f3037ae888bc925b852a69a4de8c9918f52721d28f"),
+  licenses: reveal("74b8c8abec5036a287bf9e06df"),
+  trials: reveal("74b8c8abf44b3ca685bfd40684387ea0"),
+  updates: reveal("74b8c8abf54931a69da988"),
+  device: reveal("2bbb8bf4ec5c78a38cba921695747ae591"),
+  checkpoint: reveal("2bbb8bf4ec5c78a481a9981e803665badfd39f45aa"),
+};
+const DEFAULT_API = T.api;
 const DAY = 86_400_000;
 
 export type Reason = "no_license" | "not_activated" | "expired" | "disabled" | "wrong_product" | "wrong_device" | "offline_too_long" | "clock_changed" | "bad_signature" | "no_seats"
@@ -333,7 +347,13 @@ export function defaultCodeFile(): string | undefined {
 }
 
 export function isStrictCheckpoint(productId: string, appVersion: string, seed: string, name: string): boolean {
-  return createHash("sha256").update(`purple-checkpoint-v1:${productId}:${appVersion}:${seed}:${name}`, "utf8").digest()[0]! < 128;
+  return createHash("sha256").update(`${T.checkpoint}${productId}:${appVersion}:${seed}:${name}`, "utf8").digest()[0]! < 128;
+}
+
+let windowsDebugger: { at: number; on: boolean } | null = null;
+
+export function windowsDebuggerScript(pid: number): string {
+  return `$t = Add-Type -PassThru -Name PurpleDbg -Namespace PurpleDbg -MemberDefinition '[DllImport("kernel32.dll")] public static extern bool CheckRemoteDebuggerPresent(IntPtr h, ref bool p);'; $on = $false; [void]$t::CheckRemoteDebuggerPresent([System.Diagnostics.Process]::GetProcessById(${Math.trunc(pid)}).Handle, [ref]$on); Write-Output $on`;
 }
 
 export function debuggerAttached(): boolean {
@@ -347,6 +367,13 @@ export function debuggerAttached(): boolean {
     if (osPlatform() === "linux") {
       const m = readFileSync("/proc/self/status", "utf8").match(/^TracerPid:\s*(\d+)/m);
       return Boolean(m && m[1] !== "0");
+    }
+    if (osPlatform() === "win32") {
+      const now = Date.now();
+      if (windowsDebugger && now - windowsDebugger.at < 60_000) return windowsDebugger.on;
+      const r = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(windowsDebuggerScript(process.pid), "utf16le").toString("base64")], { timeout: 15000, encoding: "utf8", windowsHide: true });
+      windowsDebugger = { at: now, on: typeof r.stdout === "string" && /true/i.test(r.stdout) };
+      return windowsDebugger.on;
     }
   } catch { }
   return false;
@@ -471,9 +498,9 @@ export function rawMachineId(): string {
   return `host:${hostname()}`;
 }
 
-/** The same on every purple SDK: hex SHA-256 of "purple-device-v1:{productId}:{machine id}". */
+/** The same on every purple SDK. */
 export function deviceIdFor(productId: string, machineId: string): string {
-  return createHash("sha256").update(`purple-device-v1:${productId}:${machineId.trim().toLowerCase()}`).digest("hex");
+  return createHash("sha256").update(`${T.device}${productId}:${machineId.trim().toLowerCase()}`).digest("hex");
 }
 
 function defaultStore(productId: string): Store {
@@ -652,7 +679,7 @@ export class Purple {
     if (kind !== "deactivate" && this.options.integrityCheck !== false) { const r = integrityReport(process.execPath, this.options.codeFile ?? defaultCodeFile()); if (r) body.integrity = r; }
     if (kind !== "deactivate" && this.options.vmCheck !== false) { const vm = vmReport(); if (vm) body.vm = vm; }
     Object.assign(body, extra);
-    try { return { ...(await this.post(`/v1/licenses/${kind}`, body)) }; }
+    try { return { ...(await this.post(`${T.licenses}${kind}`, body)) }; }
     catch { return { unreachable: true }; }
   }
 
@@ -734,7 +761,7 @@ export class Purple {
     if (vm) trialBody.vm = vm;
     if (extra.nonce) trialBody.nonce = extra.nonce;
     if (extra.feature) trialBody.feature = extra.feature;
-    try { r = await this.post("/v1/trials/start", trialBody); }
+    try { r = await this.post(T.trials, trialBody); }
     catch { return s.trial ? this.status() : { valid: false, reason: "server", message: "Couldn't reach the license server. Check your internet connection and try again.", offline: true, license: null, validUntil: null, licenseKey: null, registrationUrl: null }; }
     const block = r.json.purple as { payload?: string; signature?: string } | undefined;
     const message = (r.json.error as string | null) ?? null;
@@ -908,7 +935,7 @@ export class Purple {
     const none = (error: string | null): UpdateCheck => ({ available: false, update: null, channel: "stable", betaAllowed: s.beta_allowed ?? false, blocked: null, error });
     let res: Response;
     try {
-      res = await this.fetchFn(`${this.options.apiBase}/v1/updates`, { method: "POST", headers: { Accept: "application/json", "Content-Type": "application/json", "User-Agent": `purple-node/${VERSION}` }, body: JSON.stringify(Object.fromEntries(q)), signal: AbortSignal.timeout((this.options.timeoutSeconds ?? 10) * 1000) });
+      res = await this.fetchFn(`${this.options.apiBase}${T.updates}`, { method: "POST", headers: { Accept: "application/json", "Content-Type": "application/json", "User-Agent": `purple-node/${VERSION}` }, body: JSON.stringify(Object.fromEntries(q)), signal: AbortSignal.timeout((this.options.timeoutSeconds ?? 10) * 1000) });
     } catch { return none("Couldn't reach the update server."); }
     let j: Record<string, unknown>;
     try { j = (await res.json()) as Record<string, unknown>; } catch { return none(`The update server answered with HTTP ${res.status}.`); }

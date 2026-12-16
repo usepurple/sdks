@@ -157,6 +157,13 @@ final class PurpleTests: XCTestCase {
         XCTAssertFalse(p.verify(n["missing_feature"] as? String))
     }
 
+    func testHiddenText() {
+        XCTAssertEqual(Table.api, "https://api.usepurple.dev")
+        XCTAssertEqual(Table.licenses, "/v1/licenses/")
+        XCTAssertEqual(Table.trials, "/v1/trials/start")
+        XCTAssertEqual(Table.updates, "/v1/updates")
+    }
+
     func testCheckpoints() throws {
         let c = v["checkpoints"] as! [String: Any]
         let product = c["productId"] as! String

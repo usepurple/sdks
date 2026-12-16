@@ -127,6 +127,7 @@ public final class PurpleTest {
                 check(!p.checkpoint("save"), "no checkpoint passes without a license");
             }
             check(!PurpleClient.debuggerAttached(), "no debugger attached to the tests");
+            check(PurpleClient.windowsDebuggerScript(4242).contains("GetProcessById(4242).Handle, [ref]$on"), "the Windows debugger check asks about this process");
         }
         for (Object c : (List<?>) obj(v, "vm").get("cases")) {
             @SuppressWarnings("unchecked") Map<String, Object> m = (Map<String, Object>) c;
