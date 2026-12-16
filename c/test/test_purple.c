@@ -551,6 +551,69 @@ static void protected_live(const char *fixture) {
     purple_free(p); pj_free(f); free(text);
 }
 
+static void self_check(const char *dir) {
+    char path[1024], *text, err[300];
+    pj *v;
+    const pj *sig;
+    const char *keys[1];
+    const char *store = "/tmp/purple-c-self-check-store.json";
+    pp_buf b = {0};
+    purple_config cfg;
+    purple_t *p;
+    purple_state s;
+    purple_signature g;
+    purple_usage u;
+    g = purple_check_signature("not a team", 0);
+    CHECK(!g.ok && g.problem == PURPLE_SIGNATURE_WRONG_TEAM, "a malformed Team ID never passes (%s)", purple_signature_problem_name(g.problem));
+    CHECK(!strcmp(purple_signature_problem_name(PURPLE_SIGNATURE_AD_HOC), "ad_hoc"), "problem names");
+    g = purple_check_signature(" abcde12345 ", 0);
+#if defined(__APPLE__)
+    CHECK(!g.ok && g.problem != PURPLE_SIGNATURE_GOOD, "the ad hoc signed test binary fails the self-check (%s)", purple_signature_problem_name(g.problem));
+#else
+    CHECK(g.ok && g.problem == PURPLE_SIGNATURE_NOT_CHECKED, "not checked off macOS (%s)", purple_signature_problem_name(g.problem));
+#endif
+    snprintf(path, sizeof path, "%s/vectors.json", dir);
+    text = slurp(path);
+    v = pj_parse(text);
+    if (!v) { free(text); return; }
+    sig = pj_get(v, "signature");
+    keys[0] = pj_str(sig, "public_key");
+    memset(&cfg, 0, sizeof cfg);
+    cfg.product_id = "prod_test"; cfg.public_keys = keys; cfg.public_key_count = 1; cfg.app_version = "1.0.0";
+    cfg.store_path = store; cfg.machine_id = "abc-123"; cfg.api_base = "http://127.0.0.1:9";
+    cfg.self_check_team_id = "TEAM";
+    p = purple_new(&cfg, err, sizeof err);
+    CHECK(!p && strstr(err, "self_check_team_id"), "a malformed self_check_team_id is refused (%s)", err);
+    purple_free(p);
+    cfg.self_check_team_id = "ABCDE12345";
+    pp_buf_adds(&b, "{\"v\":1,\"license_key\":\"K\",\"instance_id\":\"inst-1\",\"payload\":"); pp_buf_json_string(&b, pj_str(sig, "payload"));
+    pp_buf_adds(&b, ",\"signature\":"); pp_buf_json_string(&b, pj_str(sig, "signature")); pp_buf_adds(&b, ",\"latest_seen\":null,\"beta\":false,\"beta_allowed\":null}");
+    put(store, b.s); pp_buf_free(&b);
+    p = purple_new(&cfg, err, sizeof err);
+    CHECK(p != NULL, "self-check config accepted (%s)", err);
+    if (p) {
+        purple_test_set_now(p, pp_parse_time("2026-12-05T00:00:00Z"));
+        s = purple_status(p);
+        u = purple_record_usage(p, 1);
+#if defined(__APPLE__)
+        CHECK(!s.valid && s.reason == PURPLE_TAMPERED && s.offline && s.message[0], "a copy that fails the self-check is refused (%s)", purple_reason_name(s.reason));
+        CHECK(!strcmp(s.license_key, "K"), "the saved key is kept");
+        s = purple_check(p);
+        CHECK(!s.valid && s.reason == PURPLE_TAMPERED, "check refuses without the network (%s)", purple_reason_name(s.reason));
+        s = purple_activate(p, "OTHER");
+        CHECK(!s.valid && s.reason == PURPLE_TAMPERED, "activate refuses (%s)", purple_reason_name(s.reason));
+        CHECK(!u.ok && !strcmp(u.error_code, "tampered"), "usage refused (%s)", u.error_code);
+        { char out[64]; CHECK(purple_protected_values(p, out, sizeof out) == 0, "no protected content"); }
+#else
+        CHECK(s.valid, "the self-check doesn't apply off macOS (%s)", purple_reason_name(s.reason));
+        CHECK(!u.ok && strcmp(u.error_code, "tampered"), "usage goes on as usual (%s)", u.error_code);
+#endif
+        purple_free(p);
+    }
+    remove(store);
+    pj_free(v); free(text);
+}
+
 int main(int argc, char **argv) {
     const char *dir = argc > 1 ? argv[1] : "../testdata";
     const char *fixture = getenv("PURPLE_FIXTURE");
@@ -564,6 +627,7 @@ int main(int argc, char **argv) {
     vm_vector(dir);
     versions_vector(dir);
     managed();
+    self_check(dir);
     if (fixture) live(fixture);
     if (getenv("PURPLE_PROTECTED")) protected_live(getenv("PURPLE_PROTECTED"));
     if (fixture && getenv("PURPLE_TEST_PROXY")) business_live(fixture, getenv("PURPLE_TEST_PROXY"));

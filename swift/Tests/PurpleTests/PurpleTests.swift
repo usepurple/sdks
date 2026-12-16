@@ -57,6 +57,41 @@ final class PurpleTests: XCTestCase {
         XCTAssertFalse(try mk("prod_other").hasFeature("export_pdf"))
     }
 
+    func testSelfCheck() async throws {
+        XCTAssertEqual(Purple.checkSignature(teamId: "nope").problem, .wrongTeam)
+        let mine = Purple.checkSignature(teamId: " abcde12345 ")
+        XCTAssertFalse(mine.ok)
+        XCTAssertNotNil(mine.problem)
+        let f = v["features"] as! [String: Any]
+        let store = MemoryStore()
+        let saved: [String: Any] = ["v": 1, "license_key": "K", "instance_id": "inst-1", "payload": f["payload"] as! String, "signature": f["signature"] as! String,
+                                    "latest_seen": NSNull(), "beta": false, "beta_allowed": NSNull()]
+        store.write(try JSONSerialization.data(withJSONObject: saved))
+        func mk(_ check: SelfCheck?) throws -> Purple {
+            try Purple(productId: "prod_test", publicKeys: [f["public_key"] as! String], appVersion: "1.0.0", apiBase: URL(string: "http://127.0.0.1:9")!,
+                       store: store, now: { Purple.date("2026-12-05T00:00:00Z")! }, machineId: "abc-123", selfCheck: check)
+        }
+        XCTAssertThrowsError(try mk(SelfCheck(teamId: "TEAM")))
+        XCTAssertTrue(try mk(nil).status().valid)
+        XCTAssertNil(try mk(nil).signatureCheck())
+        let p = try mk(SelfCheck(teamId: "ABCDE12345"))
+        XCTAssertEqual(p.signatureCheck()?.ok, false)
+        let st = p.status()
+        XCTAssertFalse(st.valid)
+        XCTAssertEqual(st.reason, .tampered)
+        XCTAssertTrue(st.offline)
+        XCTAssertEqual(st.licenseKey, "K")
+        XCTAssertTrue(p.features().isEmpty)
+        XCTAssertTrue(p.protectedValues().isEmpty)
+        let checked = await p.check()
+        XCTAssertEqual(checked.reason, .tampered)
+        let activated = await p.activate("OTHER")
+        XCTAssertEqual(activated.reason, .tampered)
+        let used = await p.recordUsage()
+        XCTAssertEqual(used.errorCode, "tampered")
+        XCTAssertTrue(try mk(nil).status().valid)
+    }
+
     func testVmClassify() throws {
         let cases = (v["vm"] as! [String: Any])["cases"] as! [[String: Any]]
         XCTAssertFalse(cases.isEmpty)

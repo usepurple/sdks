@@ -17,7 +17,7 @@ public class Purple : ModuleRules
         {
             // macOS ships libcurl.
             PublicSystemLibraries.Add("curl");
-            PublicFrameworks.AddRange(new[] { "IOKit", "CoreFoundation", "CFNetwork" });
+            PublicFrameworks.AddRange(new[] { "IOKit", "CoreFoundation", "CFNetwork", "Security" });
         }
         else
         {

@@ -72,6 +72,8 @@ struct Config {
     bool vm_check = true;
     std::optional<std::string> proxy;          // empty: HTTPS_PROXY/NO_PROXY, then the computer's setting (Windows, Mac);
                                                // "none": always direct; or a proxy like "http://proxy.corp:3128"
+    std::optional<std::string> self_check_team_id;
+    bool self_check_thorough = false;
 };
 
 /// The answer to activate(), check(), status() and the rest.
@@ -216,6 +218,8 @@ public:
         c.managed_key_off = config.managed_key ? 0 : 1;
         c.vm_check_off = config.vm_check ? 0 : 1;
         c.proxy = detail::c(config.proxy);
+        c.self_check_team_id = detail::c(config.self_check_team_id);
+        c.self_check_thorough = config.self_check_thorough ? 1 : 0;
         char err[256] = {0};
         p_.reset(purple_new(&c, err, sizeof err));
         if (!p_) error_ = err[0] ? err : "purple couldn't start with this configuration.";
@@ -367,6 +371,19 @@ private:
 };
 
 inline int compare_versions(const std::string &a, const std::string &b) { return purple_compare_versions(a.c_str(), b.c_str()); }
+
+struct SignatureCheck {
+    bool ok = false;
+    std::string problem;
+    std::optional<std::string> team_id;
+};
+
+inline SignatureCheck check_signature(const std::string &team_id, bool thorough = false) {
+    purple_signature r = purple_check_signature(team_id.c_str(), thorough ? 1 : 0);
+    return SignatureCheck{r.ok != 0, purple_signature_problem_name(r.problem), detail::opt(r.team_id)};
+}
+
+inline void require_signature(const std::string &team_id, bool thorough = false) { purple_require_signature(team_id.c_str(), thorough ? 1 : 0); }
 
 /// Verify a signed payload against public keys (lower level; the Client does this for you).
 inline bool verify_signature(const std::string &payload, const std::string &signature, const std::vector<std::string> &public_keys) {

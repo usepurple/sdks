@@ -88,3 +88,37 @@ Each activation and check also says whether the app is running in a virtual mach
 Hyper-V, QEMU and others). In purple, a tier or a single key can allow any number of virtual machines, a set number,
 or none (reason `vm_limit`). Nothing is sent from a physical computer, and WSL 2 counts as a virtual machine.
 On by default; `vmCheck: false` turns it off.
+
+## Signature self-check
+
+The self-check refuses a modified copy offline, at launch: an unsigned or ad hoc signed app, one signed by another
+team, or one whose signature no longer holds up. Give it your Apple Team ID (Apple Developer, Membership details). It's
+off until you do.
+
+```swift
+#if !DEBUG
+let check = SelfCheck(teamId: "A1B2C3D4E5")
+#else
+let check: SelfCheck? = nil
+#endif
+let purple = try Purple(productId: "prod_...", publicKeys: ["YOUR_PUBLIC_KEY"], appVersion: "2.4.1", selfCheck: check)
+let state = await purple.check()
+```
+
+With it on, every license call answers `valid: false` with reason `.tampered` without going online, and
+`purple.signatureCheck()` says what was wrong. `SelfCheck(teamId:thorough: true)` also checks every file in the
+bundle, nested frameworks included, which takes longer on a large app.
+
+The same check works with no license at all, for a build that doesn't use purple licensing, like a Setapp build:
+
+```swift
+let result = Purple.checkSignature(teamId: "A1B2C3D4E5")
+if !result.ok { showDamagedCopyAlert(result.problem) }
+
+Purple.requireSignature(teamId: "A1B2C3D4E5")
+```
+
+`result.problem` is `.unsigned`, `.adHoc`, `.wrongTeam`, `.invalid` or `.unreadable`, and `result.teamId` is the Team ID
+the app is signed with. `requireSignature` quits the app at once when the check fails. Nothing is sent and nothing on
+the Mac is changed. Build and run a signed release copy to see it pass: debug builds signed to run locally are ad hoc,
+so they fail it.

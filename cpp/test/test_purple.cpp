@@ -44,6 +44,16 @@ int main(int argc, char **argv) {
     CHECK(!purple::verify_signature(payload, sig, {other}), "wrong key refused");
     CHECK(purple::verify_signature(payload, sig, {other, key}), "any of two keys");
     CHECK(!purple::verify_signature(field(v, "signature", "tampered_payload"), sig, {key}), "tampered refused");
+    {
+        auto bad = purple::check_signature("nope");
+        CHECK(!bad.ok && bad.problem == "wrong_team", "a malformed Team ID never passes");
+        auto mine = purple::check_signature("ABCDE12345");
+#if defined(__APPLE__)
+        CHECK(!mine.ok, "the ad hoc signed test binary fails the self-check: " + mine.problem);
+#else
+        CHECK(mine.ok && mine.problem == "not_checked", "not checked off macOS: " + mine.problem);
+#endif
+    }
 
     // A config that isn't usable: no exceptions, a clear answer from every call.
     {

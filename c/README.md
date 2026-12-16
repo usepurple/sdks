@@ -30,7 +30,7 @@ silently. On Windows, set `cfg.vendor` and `cfg.app_name` (the registry path IT 
 `cfg.managed_key_off = 1` turns this off, and `purple_managed_key` returns the key IT set. `cfg.proxy` names a proxy, or
 `"none"` for none; by default libcurl uses `HTTPS_PROXY` and `NO_PROXY`, then the SDK uses the computer's own setting.
 
-Link with `-lcurl`; on macOS also `-framework IOKit -framework CoreFoundation -framework CFNetwork`; on Windows `advapi32`.
+Link with `-lcurl`; on macOS also `-framework IOKit -framework CoreFoundation -framework CFNetwork -framework Security`; on Windows `advapi32`.
 A `purple_t` is not thread-safe. See `../README.md` for how every purple SDK behaves.
 
 ## Protected content
@@ -85,3 +85,32 @@ Each activation and check also says whether the app is running in a virtual mach
 Hyper-V, QEMU and others). In purple, a tier or a single key can allow any number of virtual machines, a set number,
 or none (reason `vm_limit`). Nothing is sent from a physical computer, and WSL 2 counts as a virtual machine.
 On by default; `vm_check_off = 1` turns it off.
+
+## Signature self-check (macOS)
+
+The self-check refuses a modified copy offline, at launch: an unsigned or ad hoc signed app, one signed by another
+team, or one whose signature no longer holds up. Give it your Apple Team ID (Apple Developer, Membership details). It's
+off until you do. It uses Apple's Security framework, so link `-framework Security` on macOS.
+
+```c
+purple_config cfg = { .product_id = "prod_...", .public_keys = keys, .public_key_count = 1, .app_version = "2.4.1",
+                      .self_check_team_id = "A1B2C3D4E5" };
+```
+
+With it on, every license call answers `valid = 0` with reason `PURPLE_TAMPERED` without going online, and
+`purple_record_usage` answers with the error code `tampered`. Set `self_check_thorough = 1` to also check every file in
+the bundle, nested frameworks included, which takes longer on a large app.
+
+The same check works with no license at all, for a build that doesn't use purple licensing, like a Setapp build:
+
+```c
+purple_signature sig = purple_check_signature("A1B2C3D4E5", 0);
+if (!sig.ok) show_damaged_copy_alert(purple_signature_problem_name(sig.problem));
+
+purple_require_signature("A1B2C3D4E5", 0);
+```
+
+`sig.problem` is `PURPLE_SIGNATURE_UNSIGNED`, `AD_HOC`, `WRONG_TEAM`, `INVALID` or `UNREADABLE`, and `sig.team_id` is the
+Team ID the app is signed with. `purple_require_signature` quits the app at once when the check fails. On Windows and
+Linux the check isn't run: it passes with `PURPLE_SIGNATURE_NOT_CHECKED`. Nothing is sent and nothing on the computer is
+changed. Debug builds signed to run locally are ad hoc, so turn it on for release builds only.

@@ -28,6 +28,7 @@
 #  include <CoreFoundation/CoreFoundation.h>
 #  include <IOKit/IOKitLib.h>
 #  include <CFNetwork/CFNetwork.h>
+#  include <Security/Security.h>
 #  include <sys/sysctl.h>
 #endif
 
@@ -38,6 +39,9 @@ struct purple_handle {
     char *product_id, *app_version, *app_released_at, *api_base, *device_name, *store_path, *machine_id;
     char *vendor, *app_name, *bundle_id, *proxy;   /* business deployment */
     int managed_off, integrity_off, vm_off;
+    char self_team[16];
+    int self_thorough, self_done;
+    purple_signature self_result;
     char **keys;
     size_t key_count;
     long timeout;
@@ -81,6 +85,86 @@ static purple_reason reason_for(const char *code, purple_reason fallback) {
     if (!strcmp(code, "tampered")) return PURPLE_TAMPERED;
     if (!strcmp(code, "vm_limit")) return PURPLE_VM_LIMIT;
     return fallback;
+}
+
+static int pp_team_id(const char *in, char out[16]) {
+    char t[16];
+    size_t n = 0;
+    if (!in) return 0;
+    while (*in == ' ' || *in == '\t' || *in == '\n' || *in == '\r') in++;
+    for (; *in && n < sizeof t - 1; in++) {
+        char c = *in;
+        if (c == ' ' || c == '\t' || c == '\n' || c == '\r') break;
+        if (c >= 'a' && c <= 'z') c = (char)(c - 'a' + 'A');
+        if (!((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'))) return 0;
+        t[n++] = c;
+    }
+    while (*in == ' ' || *in == '\t' || *in == '\n' || *in == '\r') in++;
+    if (*in || n != 10) return 0;
+    t[n] = 0;
+    if (out) memcpy(out, t, n + 1);
+    return 1;
+}
+
+const char *purple_signature_problem_name(purple_signature_problem problem) {
+    static const char *names[] = {"good", "not_checked", "unsigned", "ad_hoc", "wrong_team", "invalid", "unreadable"};
+    return (unsigned)problem < sizeof names / sizeof names[0] ? names[problem] : "unreadable";
+}
+
+purple_signature purple_check_signature(const char *team_id, int thorough) {
+    purple_signature r;
+    char team[16];
+    memset(&r, 0, sizeof r);
+    if (!pp_team_id(team_id, team)) { r.problem = PURPLE_SIGNATURE_WRONG_TEAM; return r; }
+#if defined(__APPLE__)
+    {
+        SecCodeRef me = NULL;
+        SecStaticCodeRef disk = NULL;
+        CFDictionaryRef info = NULL;
+        CFStringRef text = NULL;
+        SecRequirementRef req = NULL;
+        char req_text[128];
+        r.problem = PURPLE_SIGNATURE_UNREADABLE;
+        if (SecCodeCopySelf(kSecCSDefaultFlags, &me) != errSecSuccess || !me) goto done;
+        if (SecCodeCopyStaticCode(me, kSecCSDefaultFlags, &disk) != errSecSuccess || !disk) goto done;
+        if (SecCodeCopySigningInformation(disk, kSecCSSigningInformation, &info) != errSecSuccess || !info) goto done;
+        if (!CFDictionaryContainsKey(info, kSecCodeInfoIdentifier)) { r.problem = PURPLE_SIGNATURE_UNSIGNED; goto done; }
+        {
+            CFTypeRef flags = CFDictionaryGetValue(info, kSecCodeInfoFlags);
+            SInt64 f = 0;
+            if (flags && CFGetTypeID(flags) == CFNumberGetTypeID()) CFNumberGetValue((CFNumberRef)flags, kCFNumberSInt64Type, &f);
+            if (f & kSecCodeSignatureAdhoc) { r.problem = PURPLE_SIGNATURE_AD_HOC; goto done; }
+        }
+        {
+            CFTypeRef found = CFDictionaryGetValue(info, kSecCodeInfoTeamIdentifier);
+            if (found && CFGetTypeID(found) == CFStringGetTypeID()) CFStringGetCString((CFStringRef)found, r.team_id, sizeof r.team_id, kCFStringEncodingUTF8);
+        }
+        if (strcmp(r.team_id, team)) { r.problem = PURPLE_SIGNATURE_WRONG_TEAM; goto done; }
+        snprintf(req_text, sizeof req_text, "anchor apple generic and certificate leaf[subject.OU] = \"%s\"", team);
+        text = CFStringCreateWithCString(kCFAllocatorDefault, req_text, kCFStringEncodingUTF8);
+        if (!text || SecRequirementCreateWithString(text, kSecCSDefaultFlags, &req) != errSecSuccess || !req) goto done;
+        r.problem = PURPLE_SIGNATURE_INVALID;
+        if (SecCodeCheckValidity(me, kSecCSDefaultFlags, req) != errSecSuccess) goto done;
+        if (thorough && SecStaticCodeCheckValidity(disk, (SecCSFlags)(kSecCSStrictValidate | kSecCSCheckNestedCode | kSecCSCheckAllArchitectures), req) != errSecSuccess) goto done;
+        r.ok = 1;
+        r.problem = PURPLE_SIGNATURE_GOOD;
+    done:
+        if (req) CFRelease(req);
+        if (text) CFRelease(text);
+        if (info) CFRelease(info);
+        if (disk) CFRelease(disk);
+        if (me) CFRelease(me);
+    }
+#else
+    (void)thorough;
+    r.ok = 1;
+    r.problem = PURPLE_SIGNATURE_NOT_CHECKED;
+#endif
+    return r;
+}
+
+void purple_require_signature(const char *team_id, int thorough) {
+    if (!purple_check_signature(team_id, thorough).ok) exit(EXIT_FAILURE);
 }
 
 /* ---------------------------------------------------------------------------------------------------------------- */
@@ -515,6 +599,7 @@ purple_t *purple_new(const purple_config *cfg, char *err, size_t err_len) {
     if (!cfg || !cfg->product_id || !*cfg->product_id) { if (err) copy(err, err_len, "purple: product_id is required."); return NULL; }
     if (!cfg->public_keys || !cfg->public_key_count) { if (err) copy(err, err_len, "purple: add your public signing key (Settings, Developers) to public_keys."); return NULL; }
     if (!cfg->app_version || !*cfg->app_version) { if (err) copy(err, err_len, "purple: app_version is required."); return NULL; }
+    if (cfg->self_check_team_id && *cfg->self_check_team_id && !pp_team_id(cfg->self_check_team_id, NULL)) { if (err) copy(err, err_len, "purple: self_check_team_id must be your 10-character Apple Team ID, like A1B2C3D4E5 (Apple Developer, Membership details)."); return NULL; }
     for (i = 0; i < cfg->public_key_count; i++) {
         uint8_t pk[32 + 4];
         if (!cfg->public_keys[i] || pp_b64_decode(cfg->public_keys[i], pk, sizeof pk) != 32) { if (err) copy(err, err_len, "purple: a public key isn't a purple signing key. Copy it again from Settings, Developers, Signing keys."); return NULL; }
@@ -548,6 +633,8 @@ purple_t *purple_new(const purple_config *cfg, char *err, size_t err_len) {
     p->managed_off = cfg->managed_key_off;
     p->integrity_off = cfg->integrity_check_off;
     p->vm_off = cfg->vm_check_off;
+    if (cfg->self_check_team_id && *cfg->self_check_team_id) pp_team_id(cfg->self_check_team_id, p->self_team);
+    p->self_thorough = cfg->self_check_thorough ? 1 : 0;
     p->machine_id = dup_or_null(cfg->machine_id);
     p->keys = (char **)calloc(cfg->public_key_count, sizeof(char *));
     for (i = 0; i < cfg->public_key_count; i++) p->keys[p->key_count++] = strdup(cfg->public_keys[i] ? cfg->public_keys[i] : "");
@@ -573,6 +660,19 @@ static purple_state blank(const saved_t *s, int offline) {
     return r;
 }
 static purple_state fail(purple_state r, purple_reason why, const char *msg) { r.valid = 0; r.reason = why; if (msg) copy(r.message, sizeof r.message, msg); return r; }
+
+static int self_check_fails(purple_t *p) {
+    if (!p->self_team[0]) return 0;
+    if (!p->self_done) { p->self_result = purple_check_signature(p->self_team, p->self_thorough); p->self_done = 1; }
+    return !p->self_result.ok;
+}
+
+static purple_state tampered(purple_t *p) {
+    saved_t s = load(p);
+    purple_state r = fail(blank(&s, 1), PURPLE_TAMPERED, "This copy of the app has been modified, so the license can't be used with it. Download the app again from its official site.");
+    saved_free(&s);
+    return r;
+}
 
 /* Whether a saved payload is for a floating key. */
 static int purple__payload_floating(const char *payload) {
@@ -633,6 +733,7 @@ static purple_state judge(purple_t *p, saved_t *s, const char *payload, const ch
     const char *st;
     double d;
     long long now, latest, until;
+    if (self_check_fails(p)) return tampered(p);
     if (server_msg) copy(r.message, sizeof r.message, server_msg);
     if (!purple_verify_signature(payload, signature, (const char *const *)p->keys, p->key_count)) return fail(r, PURPLE_BAD_SIGNATURE, NULL);
     raw = (uint8_t *)malloc(strlen(payload) + 4);
@@ -679,8 +780,10 @@ static purple_state judge(purple_t *p, saved_t *s, const char *payload, const ch
 }
 
 purple_state purple_status(purple_t *p) {
-    saved_t s = load(p);
+    saved_t s;
     purple_state r;
+    if (self_check_fails(p)) return tampered(p);
+    s = load(p);
     if (!s.license_key && !(s.trial && s.payload)) r = fail(blank(&s, 1), PURPLE_NO_LICENSE, NULL);
     else if (!s.payload || !s.signature || !s.instance_id) r = fail(blank(&s, 1), PURPLE_NOT_ACTIVATED, NULL);
     else r = judge(p, &s, s.payload, s.signature, 1, NULL);
@@ -1111,7 +1214,7 @@ purple_bundle purple_bundle_of(const purple_state *s) {
     return b;
 }
 
-purple_usage purple_record_usage(purple_t *p, long amount) {
+static purple_usage record_usage_inner(purple_t *p, long amount) {
     saved_t s = load(p);
     pj *j = NULL;
     long status;
@@ -1160,7 +1263,20 @@ purple_usage purple_record_usage(purple_t *p, long amount) {
     return u;
 }
 
-purple_state purple_activate(purple_t *p, const char *key) {
+purple_usage purple_record_usage(purple_t *p, long amount) {
+    purple_state st;
+    purple_usage u;
+    if (!self_check_fails(p)) return record_usage_inner(p, amount);
+    st = tampered(p);
+    u = purple_usage_of(&st);
+    u.ok = 0;
+    copy(u.error_code, sizeof u.error_code, "tampered");
+    memcpy(u.message, st.message, sizeof u.message < sizeof st.message ? sizeof u.message : sizeof st.message);
+    u.message[sizeof u.message - 1] = 0;
+    return u;
+}
+
+static purple_state activate_inner(purple_t *p, const char *key) {
     saved_t s = load(p), prev;
     pj *j = NULL;
     long status;
@@ -1218,13 +1334,18 @@ purple_state purple_activate(purple_t *p, const char *key) {
     return r;
 }
 
+purple_state purple_activate(purple_t *p, const char *key) {
+    if (self_check_fails(p)) return tampered(p);
+    return activate_inner(p, key);
+}
+
 /* This device's activation is gone: purple said so with a code, or (older servers) in its message. */
 static int instance_gone(const char *code, const char *msg) {
     if (code) return !strcmp(code, "instance_not_found");
     return msg && strstr(msg, "instance") != NULL;
 }
 
-purple_state purple_check(purple_t *p) {
+static purple_state check_inner(purple_t *p) {
     saved_t s = load(p);
     pj *j = NULL;
     long status;
@@ -1279,6 +1400,11 @@ purple_state purple_check(purple_t *p) {
     return r;
 }
 
+purple_state purple_check(purple_t *p) {
+    if (self_check_fails(p)) return tampered(p);
+    return check_inner(p);
+}
+
 char *purple_offline_request(purple_t *p) {
     pp_buf b = {0};
     char when[32];
@@ -1299,7 +1425,7 @@ char *purple_offline_request(purple_t *p) {
     return b.s;
 }
 
-purple_state purple_import_license_file(purple_t *p, const char *text) {
+static purple_state import_license_file_inner(purple_t *p, const char *text) {
     pj *f = text ? pj_parse(text) : NULL;
     saved_t prev, s;
     purple_state r;
@@ -1320,7 +1446,12 @@ purple_state purple_import_license_file(purple_t *p, const char *text) {
     return r;
 }
 
-purple_state purple_start_trial(purple_t *p) {
+purple_state purple_import_license_file(purple_t *p, const char *text) {
+    if (self_check_fails(p)) return tampered(p);
+    return import_license_file_inner(p, text);
+}
+
+static purple_state start_trial_inner(purple_t *p) {
     saved_t s = load(p), t;
     pp_buf body = {0}, out = {0};
     char url[1200];
@@ -1359,6 +1490,11 @@ purple_state purple_start_trial(purple_t *p) {
     if (r.trial) save(p, &t);
     pj_free(j); saved_free(&s); saved_free(&t);
     return r;
+}
+
+purple_state purple_start_trial(purple_t *p) {
+    if (self_check_fails(p)) return tampered(p);
+    return start_trial_inner(p);
 }
 
 void purple_forget(purple_t *p) {

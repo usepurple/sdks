@@ -128,3 +128,31 @@ Each activation and check also says whether the app is running in a virtual mach
 Hyper-V, QEMU and others). In purple, a tier or a single key can allow any number of virtual machines, a set number,
 or none (reason `vm_limit`). Nothing is sent from a physical computer, and WSL 2 counts as a virtual machine.
 On by default; `vm_check = false` turns it off.
+
+## Signature self-check (macOS)
+
+The self-check refuses a modified copy offline, at launch: an unsigned or ad hoc signed app, one signed by another
+team, or one whose signature no longer holds up. Give it your Apple Team ID (Apple Developer, Membership details). It's
+off until you do.
+
+```cpp
+config.self_check_team_id = "A1B2C3D4E5";
+config.self_check_thorough = false;
+```
+
+With it on, every license call answers `valid == false` with `Reason::Tampered` without going online. `self_check_thorough`
+also checks every file in the bundle, nested frameworks included, which takes longer on a large app.
+
+The same check works with no license at all, for a build that doesn't use purple licensing, like a Setapp build:
+
+```cpp
+auto sig = purple::check_signature("A1B2C3D4E5");
+if (!sig.ok) showDamagedCopyAlert(sig.problem);
+
+purple::require_signature("A1B2C3D4E5");
+```
+
+`sig.problem` is `unsigned`, `ad_hoc`, `wrong_team`, `invalid` or `unreadable`, and `sig.team_id` is the Team ID the app is
+signed with. `require_signature` quits the app at once when the check fails. On Windows and Linux the check isn't run
+and passes with `not_checked`. Nothing is sent and nothing on the computer is changed. Debug builds signed to run
+locally are ad hoc, so turn it on for release builds only.

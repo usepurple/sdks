@@ -6,7 +6,7 @@ CPPFLAGS += -Iinclude -D_POSIX_C_SOURCE=200809L -D_DEFAULT_SOURCE
 UNAME := $(shell uname -s)
 LIBS = -lcurl
 ifeq ($(UNAME),Darwin)
-  LIBS += -framework IOKit -framework CoreFoundation -framework CFNetwork
+  LIBS += -framework IOKit -framework CoreFoundation -framework CFNetwork -framework Security
 endif
 OBJ = src/purple.o src/purple_util.o vendor/monocypher/monocypher.o
 

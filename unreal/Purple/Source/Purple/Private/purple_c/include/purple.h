@@ -50,6 +50,8 @@ typedef struct {
     int vm_check_off;
     const char *proxy;               /* NULL: HTTPS_PROXY/NO_PROXY, then the computer's setting (Windows, Mac);
                                         "none": always direct; or a proxy like "http://proxy.corp:3128" */
+    const char *self_check_team_id;
+    int self_check_thorough;
 } purple_config;
 
 typedef enum {
@@ -71,6 +73,22 @@ typedef enum {
     PURPLE_TAMPERED,                 /* this copy of the app was modified (broken code signature, or someone else signed it) */
     PURPLE_VM_LIMIT
 } purple_reason;
+
+typedef enum {
+    PURPLE_SIGNATURE_GOOD = 0,
+    PURPLE_SIGNATURE_NOT_CHECKED,
+    PURPLE_SIGNATURE_UNSIGNED,
+    PURPLE_SIGNATURE_AD_HOC,
+    PURPLE_SIGNATURE_WRONG_TEAM,
+    PURPLE_SIGNATURE_INVALID,
+    PURPLE_SIGNATURE_UNREADABLE
+} purple_signature_problem;
+
+typedef struct {
+    int ok;
+    purple_signature_problem problem;
+    char team_id[32];
+} purple_signature;
 
 typedef struct {
     int valid;                       /* use the paid features */
@@ -193,6 +211,9 @@ purple_bundle purple_bundle_of(const purple_state *s);
 /* Tamper checks: this app's own code signature as one short JSON string, worked out once per run:
  * {"v":1,"os","signed","signer","sha256"}. signed is null when it can't be told (Linux, or the system tool is missing). */
 const char *purple_integrity_report(void);
+purple_signature purple_check_signature(const char *team_id, int thorough);
+void purple_require_signature(const char *team_id, int thorough);
+const char *purple_signature_problem_name(purple_signature_problem problem);
 const char *purple_vm_classify(const char *vendor, const char *product, int hypervisor);
 const char *purple_vm_report(void);
 /* The low-level opener (ChaCha20-Poly1305, key = device secret, associated data = instance ID). -1 if it doesn't open. */

@@ -202,6 +202,29 @@ public final class DefaultStore: PurpleStore {
     public func remove() { writeKey(nil); try? FileManager.default.removeItem(at: file) }
 }
 
+public enum SignatureProblem: String, Sendable {
+    case unsigned
+    case adHoc = "ad_hoc"
+    case wrongTeam = "wrong_team"
+    case invalid
+    case unreadable
+}
+
+public struct SignatureCheck: Sendable, Equatable {
+    public let ok: Bool
+    public let problem: SignatureProblem?
+    public let teamId: String?
+}
+
+public struct SelfCheck: Sendable, Equatable {
+    public let teamId: String
+    public let thorough: Bool
+    public init(teamId: String, thorough: Bool = false) {
+        self.teamId = teamId
+        self.thorough = thorough
+    }
+}
+
 /// How purple reaches the internet.
 public enum PurpleProxy: Sendable {
     /// HTTPS_PROXY and NO_PROXY when they're set, otherwise the Mac's own setting (System Settings, Network). The default.
@@ -228,6 +251,8 @@ public final class Purple: @unchecked Sendable {
     private let integrityCheck: Bool
     private let vmCheck: Bool
     private let bundleId: String?
+    public let selfCheck: SelfCheck?
+    private var selfCheckResult: SignatureCheck?
     private let lock = NSRecursiveLock()  // recursive: status() and judge() read deviceId, which locks too
     /// Runs `body` holding the lock. A plain function, so async methods can use it (NSLock can't be taken directly there).
     private func locked<T>(_ body: () throws -> T) rethrows -> T {
@@ -251,12 +276,16 @@ public final class Purple: @unchecked Sendable {
                 apiBase: URL = URL(string: "https://api.usepurple.dev")!, deviceName: String? = nil,
                 store: PurpleStore? = nil, timeout: TimeInterval = 10, session: URLSession? = nil,
                 now: @escaping () -> Date = Date.init, machineId: String? = nil,
-                managedKey: Bool = true, bundleId: String? = nil, proxy: PurpleProxy = .system, integrityCheck: Bool = true, vmCheck: Bool = true) throws {
+                managedKey: Bool = true, bundleId: String? = nil, proxy: PurpleProxy = .system, integrityCheck: Bool = true, vmCheck: Bool = true,
+                selfCheck: SelfCheck? = nil) throws {
         guard !productId.isEmpty else { throw PurpleError.misconfigured("purple: productId is required.") }
         guard !publicKeys.isEmpty else { throw PurpleError.misconfigured("purple: add your public signing key (Settings, Developers) to publicKeys.") }
         guard !appVersion.isEmpty else { throw PurpleError.misconfigured("purple: appVersion is required.") }
         guard publicKeys.allSatisfy({ Purple.b64($0)?.count == 32 }) else {
             throw PurpleError.misconfigured("purple: a public key isn't a purple signing key. Copy it again from Settings, Developers, Signing keys.")
+        }
+        if let wanted = selfCheck, Purple.teamId(wanted.teamId) == nil {
+            throw PurpleError.misconfigured("purple: selfCheck needs your 10-character Apple Team ID, like A1B2C3D4E5 (Apple Developer, Membership details).")
         }
         self.productId = productId
         self.publicKeys = publicKeys
@@ -284,6 +313,7 @@ public final class Purple: @unchecked Sendable {
         self.integrityCheck = integrityCheck
         self.vmCheck = vmCheck
         self.bundleId = bundleId
+        self.selfCheck = selfCheck
     }
 
     // MARK: Business deployment
@@ -440,6 +470,7 @@ public final class Purple: @unchecked Sendable {
     }
 
     private func judge(_ s: inout Saved, payload: String, signature: String, offline: Bool, message: String?) -> LicenseState {
+        if let refused = refusedCopy() { return refused }
         guard Purple.verifySignature(payload: payload, signature: signature, publicKeys: publicKeys), let lic = Purple.decode(payload) else {
             return no(s, .badSignature, offline: offline, message: message)
         }
@@ -484,6 +515,59 @@ public final class Purple: @unchecked Sendable {
     /// Tamper checks: this app's own code signature as one short JSON string, worked out once per run.
     /// {"os","signed","signer","sha256"}: whether the signature is intact (strict, resources included), and the Team ID.
     public static func integrityReport() -> String? { integrityMemo }
+
+    static func teamId(_ s: String) -> String? {
+        let t = s.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        guard t.count == 10, t.unicodeScalars.allSatisfy({ ($0.value >= 65 && $0.value <= 90) || ($0.value >= 48 && $0.value <= 57) }) else { return nil }
+        return t
+    }
+
+    public static func checkSignature(teamId: String, thorough: Bool = false) -> SignatureCheck {
+        func fail(_ problem: SignatureProblem, _ found: String? = nil) -> SignatureCheck { SignatureCheck(ok: false, problem: problem, teamId: found) }
+        guard let team = Purple.teamId(teamId) else { return fail(.wrongTeam) }
+        var me: SecCode?
+        guard SecCodeCopySelf([], &me) == errSecSuccess, let me else { return fail(.unreadable) }
+        var onDisk: SecStaticCode?
+        guard SecCodeCopyStaticCode(me, [], &onDisk) == errSecSuccess, let onDisk else { return fail(.unreadable) }
+        var info: CFDictionary?
+        guard SecCodeCopySigningInformation(onDisk, SecCSFlags(rawValue: kSecCSSigningInformation), &info) == errSecSuccess,
+              let d = info as? [String: Any] else { return fail(.unreadable) }
+        guard d[kSecCodeInfoIdentifier as String] != nil else { return fail(.unsigned) }
+        let flags = (d[kSecCodeInfoFlags as String] as? NSNumber)?.uint32Value ?? 0
+        if flags & SecCodeSignatureFlags.adhoc.rawValue != 0 { return fail(.adHoc) }
+        let found = (d[kSecCodeInfoTeamIdentifier as String] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        guard found == team else { return fail(.wrongTeam, found) }
+        var requirement: SecRequirement?
+        let text = "anchor apple generic and certificate leaf[subject.OU] = \"\(team)\""
+        guard SecRequirementCreateWithString(text as CFString, [], &requirement) == errSecSuccess, let requirement else { return fail(.unreadable, found) }
+        guard SecCodeCheckValidity(me, [], requirement) == errSecSuccess else { return fail(.invalid, found) }
+        if thorough {
+            let strict = SecCSFlags(rawValue: kSecCSStrictValidate | kSecCSCheckNestedCode | kSecCSCheckAllArchitectures)
+            guard SecStaticCodeCheckValidity(onDisk, strict, requirement) == errSecSuccess else { return fail(.invalid, found) }
+        }
+        return SignatureCheck(ok: true, problem: nil, teamId: found)
+    }
+
+    public static func requireSignature(teamId: String, thorough: Bool = false) {
+        if !checkSignature(teamId: teamId, thorough: thorough).ok { exit(EXIT_FAILURE) }
+    }
+
+    public func signatureCheck() -> SignatureCheck? {
+        guard let wanted = selfCheck else { return nil }
+        return locked {
+            if let done = selfCheckResult { return done }
+            let result = Purple.checkSignature(teamId: wanted.teamId, thorough: wanted.thorough)
+            selfCheckResult = result
+            return result
+        }
+    }
+
+    private static let tamperedMessage = "This copy of the app has been modified, so the license can't be used with it. Download the app again from its official site."
+
+    private func refusedCopy() -> LicenseState? {
+        guard let result = signatureCheck(), !result.ok else { return nil }
+        return no(load(), .tampered, offline: true, message: Purple.tamperedMessage)
+    }
 
     private static let vmPatterns: [(String, [String])] = [
         ("vmware", [" vmware"]),
@@ -632,6 +716,7 @@ public final class Purple: @unchecked Sendable {
         guard amount != 0, abs(amount) <= 1_000_000 else {
             return UsageResult(ok: false, errorCode: "invalid_request", message: "The amount must be a whole number from 1 to 1,000,000, or from -1 to -1,000,000.", usage: usage())
         }
+        if let refused = refusedCopy() { return UsageResult(ok: false, errorCode: "tampered", message: refused.message, usage: usage()) }
         let s = load()
         guard s.licenseKey != nil, s.instanceId != nil else { return UsageResult(ok: false, errorCode: "not_activated", message: nil, usage: usage()) }
         guard let reply = await call("use", s, extra: ["amount": String(amount)]), reply.0 < 500 else {
@@ -650,6 +735,7 @@ public final class Purple: @unchecked Sendable {
 
     /// Decide from the saved reply only, without the network.
     public func status() -> LicenseState {
+        if let refused = refusedCopy() { return refused }
         lock.lock(); defer { lock.unlock() }
         var s = load()
         guard s.licenseKey != nil || (s.trial && s.payload != nil) else { return no(s, .noLicense, offline: true) }
@@ -668,6 +754,7 @@ public final class Purple: @unchecked Sendable {
     /// Offline activation, step 2: the contents of the license file from the customer page. It's checked (signature,
     /// product, this Mac) and, if it's good, saved like an online activation.
     public func importLicenseFile(_ data: Data) -> LicenseState {
+        if let refused = refusedCopy() { return refused }
         lock.lock(); defer { lock.unlock() }
         let bad = LicenseState(valid: false, reason: .badSignature, message: "That isn't a purple license file.", offline: true, license: nil, licenseKey: nil, registrationURL: nil)
         guard let f = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any], f["format"] as? String == "purple-license",
@@ -683,6 +770,7 @@ public final class Purple: @unchecked Sendable {
     /// Start the free trial on this Mac, or pick up the one it already has: a reinstall gets the same trial and end date.
     /// Check `license?.isTrial` and `license?.expiresAt`. check() refreshes a saved trial; activate(_:) with a key replaces it.
     public func startTrial() async -> LicenseState {
+        if let refused = refusedCopy() { return refused }
         let s = load()
         if s.licenseKey != nil { return await check() }
         var req = URLRequest(url: apiBase.appendingPathComponent("v1/trials/start"))
@@ -738,6 +826,7 @@ public final class Purple: @unchecked Sendable {
     }
 
     private func activateOnce(_ licenseKey: String) async -> LicenseState {
+        if let refused = refusedCopy() { return refused }
         let prev = load()
         var s = Saved(licenseKey: licenseKey.trimmingCharacters(in: .whitespacesAndNewlines), latestSeen: prev.latestSeen, beta: prev.beta, betaAllowed: prev.betaAllowed)
         guard let reply = await call("activate", s) else { return no(s, .server, offline: true, message: Purple.unreachable) }
@@ -772,6 +861,7 @@ public final class Purple: @unchecked Sendable {
     }
 
     private func checkOnce() async -> LicenseState {
+        if let refused = refusedCopy() { return refused }
         var s = load()
         // Business deployment: a key IT set wins, and is activated silently the first time it's seen. If it doesn't
         // work, the key the app already has carries on.

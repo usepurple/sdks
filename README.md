@@ -195,6 +195,36 @@ on the product and choose what happens to a modified copy: record it (the defaul
 or refuse the key (reason `tampered`). Nothing is sent about the person, and on Linux only the hash is sent. Turn it off
 with the SDK's integrity-check option (`integrityCheck: false`, `integrity_check=False`, and so on).
 
+## Signature self-check (macOS)
+
+Tamper checks tell purple about a modified copy when it goes online. The self-check stops one on the spot, offline,
+before any license is read. At launch, the Swift, C and C++ SDKs read the running app's own code signature with
+Apple's Security framework and refuse to go on when:
+
+- the app isn't signed, or is signed ad hoc (with no Team ID), as cracked copies usually are after a patch;
+- it was signed by another team, or the Team ID doesn't match yours;
+- its signature doesn't hold up: the code changed after signing, or the certificate wasn't issued by Apple.
+
+Turn it on by giving the SDK your Apple Team ID (Apple Developer, Membership details). It's off until you do. With it
+on, every license call (activate, check, status, trials, license files, usage, features and protected content) answers
+`valid: false` with reason `tampered` and never reaches the network, and the saved key is left as it is. The
+thorough option also checks every file in the app bundle, nested frameworks included, which takes longer on a large app.
+
+| SDK | Turn it on | On its own, with no license |
+| --- | --- | --- |
+| Swift | `selfCheck: SelfCheck(teamId: "A1B2C3D4E5")` | `Purple.checkSignature(teamId:)`, `Purple.requireSignature(teamId:)` |
+| C | `self_check_team_id = "A1B2C3D4E5"` | `purple_check_signature()`, `purple_require_signature()` |
+| C++ | `config.self_check_team_id = "A1B2C3D4E5"` | `purple::check_signature()`, `purple::require_signature()` |
+
+The standalone check needs no product, key or network, so it also fits builds that don't use purple licensing at all,
+like a Setapp or App Store build. The require form quits the app at once when the check fails. Each answer says what
+was wrong: `unsigned`, `ad_hoc`, `wrong_team`, `invalid` or `unreadable`, with the Team ID it found. On Windows and
+Linux the C and C++ check isn't run and passes with `not_checked`, so the same code can ship everywhere.
+
+The check is local. It sends nothing, collects nothing and changes nothing on the computer: it only decides whether
+your app keeps running. Debug builds signed to run locally are ad hoc, so turn the self-check on for release builds
+only, or sign your debug builds with your Apple Development certificate.
+
 ## Virtual machines
 
 With each activation, check and trial, every SDK tells purple whether the app is running in a virtual machine, and
