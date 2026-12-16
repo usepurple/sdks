@@ -235,6 +235,15 @@ and a single key can follow its tier, allow none, allow a set number or allow an
 the reason `vm_limit`, and a trial can't start in a virtual machine when the trial tier allows none. Turn the check
 off with the SDK's vm-check option (`vmCheck: false`, `vm_check=False`, and so on).
 
+## Minimum version
+
+On a product's Updates page you can set a minimum version, for example after a cracked build of an old version starts
+going around. Copies older than it keep their license and keep opening, but until they update, every feature check is
+false and protected content isn't sent. The license itself stays valid, so nothing is locked or removed. Every SDK
+already sends the app's version, so no SDK update is needed. Apps that read the signed license directly see
+`update_required: true` and `min_version` in it, and update checks from an older copy answer with `update_required:
+true` and the newest release marked critical, so people can still update. With no minimum set, nothing changes.
+
 ## Merged products
 
 If you merge products in purple (for example one product per paid tier, merged into one product with tiers), apps
