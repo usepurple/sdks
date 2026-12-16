@@ -236,7 +236,7 @@ public enum PurpleProxy: Sendable {
 }
 
 public final class Purple: @unchecked Sendable {
-    public static let sdkVersion = "1.2.0"
+    public static let sdkVersion = "1.3.0"
     public let productId: String
     public let publicKeys: [String]
     public let appVersion: String
@@ -250,6 +250,7 @@ public final class Purple: @unchecked Sendable {
     private let readsManagedKey: Bool
     private let integrityCheck: Bool
     private let vmCheck: Bool
+    private let antiDebug: Bool
     private let bundleId: String?
     public let selfCheck: SelfCheck?
     private var selfCheckResult: SignatureCheck?
@@ -279,7 +280,7 @@ public final class Purple: @unchecked Sendable {
                 store: PurpleStore? = nil, timeout: TimeInterval = 10, session: URLSession? = nil,
                 now: @escaping () -> Date = Date.init, machineId: String? = nil,
                 managedKey: Bool = true, bundleId: String? = nil, proxy: PurpleProxy = .system, integrityCheck: Bool = true, vmCheck: Bool = true,
-                selfCheck: SelfCheck? = nil) throws {
+                selfCheck: SelfCheck? = nil, antiDebug: Bool = false) throws {
         guard !productId.isEmpty else { throw PurpleError.misconfigured("purple: productId is required.") }
         guard !publicKeys.isEmpty else { throw PurpleError.misconfigured("purple: add your public signing key (Settings, Developers) to publicKeys.") }
         guard !appVersion.isEmpty else { throw PurpleError.misconfigured("purple: appVersion is required.") }
@@ -314,6 +315,7 @@ public final class Purple: @unchecked Sendable {
         self.readsManagedKey = managedKey
         self.integrityCheck = integrityCheck
         self.vmCheck = vmCheck
+        self.antiDebug = antiDebug
         self.bundleId = bundleId
         self.selfCheck = selfCheck
     }
@@ -724,6 +726,33 @@ public final class Purple: @unchecked Sendable {
         guard st.valid else { return false }
         guard let feature else { return true }
         return Purple.hasCode(st, feature)
+    }
+
+    public static func isStrictCheckpoint(productId: String, appVersion: String, seed: String, name: String) -> Bool {
+        let digest = SHA256.hash(data: Data("purple-checkpoint-v1:\(productId):\(appVersion):\(seed):\(name)".utf8))
+        return digest.first.map { $0 < 128 } ?? false
+    }
+
+    public static func debuggerAttached() -> Bool {
+        var info = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.stride
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()]
+        guard sysctl(&mib, UInt32(mib.count), &info, &size, nil, 0) == 0 else { return false }
+        return (info.kp_proc.p_flag & P_TRACED) != 0
+    }
+
+    static let signatureBroken: Bool = {
+        guard let text = integrityMemo, let o = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any] else { return false }
+        return o["signed"] as? Bool == false
+    }()
+
+    public func checkpoint(_ name: String, feature: String? = nil) -> Bool {
+        guard !name.isEmpty, verify(feature) else { return false }
+        let seed = status().license?.raw["check_seed"] as? String ?? ""
+        guard Purple.isStrictCheckpoint(productId: productId, appVersion: appVersion, seed: seed, name: name) else { return true }
+        if integrityCheck && Purple.signatureBroken { return false }
+        if antiDebug && Purple.debuggerAttached() { return false }
+        return true
     }
 
     private func refreshIfStale(_ st: LicenseState) {

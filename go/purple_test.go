@@ -46,6 +46,15 @@ type vectors struct {
 		TierID string `json:"tier_id"`
 		Tier   string `json:"tier"`
 	} `json:"bundle"`
+	Checkpoints struct {
+		ProductID string `json:"productId"`
+		Cases     []struct {
+			Version string `json:"version"`
+			Seed    string `json:"seed"`
+			Name    string `json:"name"`
+			Strict  bool   `json:"strict"`
+		} `json:"cases"`
+	} `json:"checkpoints"`
 	VM struct {
 		Cases []struct {
 			Vendor     string `json:"vendor"`
@@ -314,6 +323,34 @@ func TestVerify(t *testing.T) {
 	_ = store.Write(string(raw))
 	if c.Verify() {
 		t.Error("a changed saved reply fails at once")
+	}
+}
+
+func TestCheckpoints(t *testing.T) {
+	v := load(t)
+	if len(v.Checkpoints.Cases) == 0 {
+		t.Fatal("no checkpoint cases")
+	}
+	for _, k := range v.Checkpoints.Cases {
+		if got := IsStrictCheckpoint(v.Checkpoints.ProductID, k.Version, k.Seed, k.Name); got != k.Strict {
+			t.Errorf("%s %s [%s]: got %v", k.Version, k.Name, k.Seed, got)
+		}
+	}
+	store := &MemoryStore{}
+	_ = store.Write(savedState(v.Features.signedVector))
+	c, err := New(Options{ProductID: "prod_test", PublicKeys: []string{v.Features.PublicKey}, AppVersion: "2.4.1", Store: store, MachineID: "abc-123", Now: at("2026-12-01T13:00:00Z"), APIBase: "http://127.0.0.1:9", DisableHeartbeat: true, DisableVMCheck: true, AntiDebug: true, Proxy: "none"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.Checkpoint("save") || !c.Checkpoint("render", v.Features.Has[0]) || c.Checkpoint("render", v.Features.HasNot[0]) || c.Checkpoint("") {
+		t.Error("checkpoints")
+	}
+	if DebuggerAttached() {
+		t.Error("no debugger is attached to the tests")
+	}
+	empty, _ := New(Options{ProductID: "prod_test", PublicKeys: []string{v.Features.PublicKey}, AppVersion: "2.4.1", Store: &MemoryStore{}, MachineID: "abc-123", APIBase: "http://127.0.0.1:9", DisableHeartbeat: true, Proxy: "none"})
+	if empty.Checkpoint("save") {
+		t.Error("no checkpoint passes without a license")
 	}
 }
 

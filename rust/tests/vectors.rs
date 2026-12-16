@@ -3,7 +3,7 @@
 use serde_json::Value;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use usepurple::{compare_versions, device_id_for, verify_signature, vm_classify, Config, MemoryStore, Purple, Reason, Store};
+use usepurple::{compare_versions, debugger_attached, device_id_for, is_strict_checkpoint, verify_signature, vm_classify, Config, MemoryStore, Purple, Reason, Store};
 
 fn vectors() -> Value {
     serde_json::from_str(&std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../testdata/vectors.json")).unwrap()).unwrap()
@@ -73,6 +73,30 @@ fn features_vector() {
     for c in &has { assert!(p.has_feature(c)); }
     for c in f["has_not"].as_array().unwrap() { assert!(!p.has_feature(c.as_str().unwrap())); }
     assert!(!mk("prod_other").has_feature(&has[0]));
+}
+
+#[test]
+fn checkpoints_vector() {
+    let v = vectors();
+    let c = &v["checkpoints"];
+    let product = c["productId"].as_str().unwrap();
+    for k in c["cases"].as_array().unwrap() {
+        let s = |n: &str| k[n].as_str().unwrap();
+        assert_eq!(is_strict_checkpoint(product, s("version"), s("seed"), s("name")), k["strict"].as_bool().unwrap(), "{k}");
+    }
+    let f = &v["features"];
+    let key = f["public_key"].as_str().unwrap();
+    let saved = serde_json::json!({ "v": 1, "license_key": "K", "instance_id": "inst-1", "payload": f["payload"], "signature": f["signature"], "latest_seen": null, "beta": false, "beta_allowed": null }).to_string();
+    let store = MemoryStore::new();
+    store.write(&saved);
+    let p = Purple::new(Config::new("prod_test", [key.to_string()], "2.4.1").api_base("http://127.0.0.1:9").machine_id("abc-123").store(store).vm_check(false).anti_debug(true).clock(|| at("2026-12-01"))).unwrap();
+    assert!(p.checkpoint("save", None));
+    assert!(p.checkpoint("render", Some("export_pdf")));
+    assert!(!p.checkpoint("render", Some("sso")));
+    assert!(!p.checkpoint("", None));
+    let empty = Purple::new(Config::new("prod_test", [key.to_string()], "2.4.1").api_base("http://127.0.0.1:9").machine_id("abc-123").store(MemoryStore::new()).vm_check(false)).unwrap();
+    assert!(!empty.checkpoint("save", None));
+    assert!(!debugger_attached());
 }
 
 #[test]

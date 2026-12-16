@@ -53,6 +53,12 @@ public:
 
 	void CheckFeature(const FString& Code, FOnPurpleDone Done);
 
+	UFUNCTION(BlueprintCallable, Category = "purple", meta = (ToolTip = "A rotating checkpoint. Place it in many parts of the game with a different name each time. It needs a valid license (and Feature when it isn't empty), and in each version about half of the names also check that the game's signature is intact."))
+	bool Checkpoint(const FString& Name, const FString& Feature = TEXT(""));
+
+	UFUNCTION(BlueprintPure, Category = "purple", meta = (ToolTip = "True while a debugger is attached to the game."))
+	static bool DebuggerAttached();
+
 	UFUNCTION(BlueprintPure, Category = "purple")
 	bool IsConfigured() const;
 

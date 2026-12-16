@@ -55,4 +55,25 @@ For Sparkle, add `ed_signature=...` to a Mac file's spec.
 
 Use an API key from purple: open Developers and press Create API key.
 
+## Checkpoints and random names
+
+`purple checkpoints` shows which of your checkpoint names run the strict checks in a version, so you can make sure each
+release has a few. It reads the product's seed with your API key, or takes it with `--seed`:
+
+```sh
+npx @usepurple/cli checkpoints 2.4.1 export save print sync --product prd_...
+```
+
+`purple names` writes a C header that renames every function in the C SDK to a random name, so a cracker can't find the
+licensing code by its symbols. Make a new one for each release and build the SDK and your app with it:
+
+```sh
+cd sdks/c
+npx @usepurple/cli names include/purple.h src/purple_internal.h src/purple.c src/purple_util.c \
+  vendor/monocypher/monocypher.h --out purple_names.h
+cc -include purple_names.h ...
+```
+
+With MSVC, use `/FI purple_names.h` instead of `-include`.
+
 Guide: [usepurple.dev/docs/guides/ci-uploads](https://usepurple.dev/docs/guides/ci-uploads/).

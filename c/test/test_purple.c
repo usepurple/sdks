@@ -374,6 +374,51 @@ static void features_vector(const char *dir) {
     free(text);
 }
 
+static void checkpoints_vector(const char *dir) {
+    const char *store = "/tmp/purple-c-test-checkpoints.json";
+    char path[1024], err[200], *text;
+    const char *keys[1];
+    pp_buf b = {0};
+    purple_config cfg;
+    purple_t *p;
+    pj *v;
+    const pj *c, *cases, *f;
+    snprintf(path, sizeof path, "%s/vectors.json", dir);
+    text = slurp(path);
+    v = pj_parse(text);
+    c = v ? pj_get(v, "checkpoints") : NULL;
+    f = v ? pj_get(v, "features") : NULL;
+    cases = c ? pj_get(c, "cases") : NULL;
+    CHECK(cases != NULL && f != NULL, "vectors.json has the checkpoints vector");
+    if (!cases || !f) { pj_free(v); free(text); return; }
+    for (c = cases->child; c; c = c->next) {
+        int got = purple_is_strict_checkpoint(pj_str(pj_get(v, "checkpoints"), "productId"), pj_str(c, "version"), pj_str(c, "seed"), pj_str(c, "name"));
+        CHECK(got == pj_is_true(c, "strict"), "checkpoint %s %s [%s] strict %d", pj_str(c, "version"), pj_str(c, "name"), pj_str(c, "seed"), got);
+    }
+    keys[0] = pj_str(f, "public_key");
+    memset(&cfg, 0, sizeof cfg);
+    cfg.product_id = "prod_test"; cfg.public_keys = keys; cfg.public_key_count = 1; cfg.app_version = "2.4.1";
+    cfg.store_path = store; cfg.machine_id = "abc-123"; cfg.api_base = "http://127.0.0.1:9"; cfg.anti_debug = 1;
+    pp_buf_adds(&b, "{\"v\":1,\"license_key\":\"K\",\"instance_id\":\"inst-1\",\"payload\":"); pp_buf_json_string(&b, pj_str(f, "payload"));
+    pp_buf_adds(&b, ",\"signature\":"); pp_buf_json_string(&b, pj_str(f, "signature")); pp_buf_adds(&b, ",\"latest_seen\":null,\"beta\":false,\"beta_allowed\":null}");
+    put(store, b.s); pp_buf_free(&b);
+    p = purple_new(&cfg, err, sizeof err);
+    purple_test_set_now(p, pp_parse_time("2026-12-05T00:00:00Z"));
+    CHECK(!purple_debugger_attached(), "no debugger attached to the tests");
+    CHECK(purple_checkpoint(p, "save", NULL) && purple_checkpoint(p, "export", NULL), "checkpoints pass with a valid license");
+    CHECK(purple_checkpoint(p, "render", "export_pdf"), "a checkpoint with a feature the key has passes");
+    CHECK(!purple_checkpoint(p, "render", "sso"), "a checkpoint with a feature the key lacks fails");
+    CHECK(!purple_checkpoint(p, "", NULL) && !purple_checkpoint(NULL, "save", NULL), "a checkpoint needs a name");
+    purple_free(p);
+    remove(store);
+    p = purple_new(&cfg, err, sizeof err);
+    CHECK(!purple_checkpoint(p, "save", NULL), "no checkpoint passes without a license");
+    purple_free(p);
+    remove(store);
+    pj_free(v);
+    free(text);
+}
+
 static void bundle_vector(const char *dir) {
     const char *names[2] = {"bundle", "usage"};
     char path[1024], err[200], *text;
@@ -733,6 +778,7 @@ int main(int argc, char **argv) {
     bundle_vector(dir);
     vm_vector(dir);
     versions_vector(dir);
+    checkpoints_vector(dir);
     managed();
     self_check(dir);
     if (fixture) live(fixture);

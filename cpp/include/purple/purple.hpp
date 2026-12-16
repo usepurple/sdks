@@ -74,6 +74,7 @@ struct Config {
                                                // "none": always direct; or a proxy like "http://proxy.corp:3128"
     std::optional<std::string> self_check_team_id;
     bool self_check_thorough = false;
+    bool anti_debug = false;
 };
 
 /// The answer to activate(), check(), status() and the rest.
@@ -220,6 +221,7 @@ public:
         c.proxy = detail::c(config.proxy);
         c.self_check_team_id = detail::c(config.self_check_team_id);
         c.self_check_thorough = config.self_check_thorough ? 1 : 0;
+        c.anti_debug = config.anti_debug ? 1 : 0;
         char err[256] = {0};
         p_.reset(purple_new(&c, err, sizeof err));
         if (!p_) error_ = err[0] ? err : "purple couldn't start with this configuration.";
@@ -243,6 +245,8 @@ public:
     bool check_feature(const std::string &code) { return p_ && purple_check_feature(p_.get(), code.c_str()) == 1; }
     bool verify() { return p_ && purple_verify(p_.get(), nullptr) == 1; }
     bool verify(const std::string &feature) { return p_ && purple_verify(p_.get(), feature.c_str()) == 1; }
+    bool checkpoint(const std::string &name) { return p_ && purple_checkpoint(p_.get(), name.c_str(), nullptr) == 1; }
+    bool checkpoint(const std::string &name, const std::string &feature) { return p_ && purple_checkpoint(p_.get(), name.c_str(), feature.c_str()) == 1; }
 
     Usage usage() { if (!p_) return {}; purple_state s = purple_status(p_.get()); return detail::usage_from(purple_usage_of(&s)); }
     std::optional<Bundle> bundle() { if (!p_) return std::nullopt; purple_state s = purple_status(p_.get()); return detail::bundle_from(purple_bundle_of(&s)); }
@@ -388,6 +392,12 @@ inline SignatureCheck check_signature(const std::string &team_id, bool thorough 
 }
 
 inline void require_signature(const std::string &team_id, bool thorough = false) { purple_require_signature(team_id.c_str(), thorough ? 1 : 0); }
+
+inline bool is_strict_checkpoint(const std::string &product_id, const std::string &app_version, const std::string &seed, const std::string &name) {
+    return purple_is_strict_checkpoint(product_id.c_str(), app_version.c_str(), seed.c_str(), name.c_str()) == 1;
+}
+
+inline bool debugger_attached() { return purple_debugger_attached() == 1; }
 
 /// Verify a signed payload against public keys (lower level; the Client does this for you).
 inline bool verify_signature(const std::string &payload, const std::string &signature, const std::vector<std::string> &public_keys) {

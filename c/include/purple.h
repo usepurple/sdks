@@ -25,7 +25,7 @@
 extern "C" {
 #endif
 
-#define PURPLE_SDK_VERSION "1.2.0"
+#define PURPLE_SDK_VERSION "1.3.0"
 
 typedef struct purple_handle purple_t;  /* the tag isn't "purple", so C++ code can have namespace purple */
 
@@ -52,6 +52,7 @@ typedef struct {
                                         "none": always direct; or a proxy like "http://proxy.corp:3128" */
     const char *self_check_team_id;
     int self_check_thorough;
+    int anti_debug;
 } purple_config;
 
 typedef enum {
@@ -206,6 +207,9 @@ long purple_protected_values(purple_t *p, char *out, size_t cap);
 int purple_has_feature(const purple_state *s, const char *code);
 int purple_check_feature(purple_t *p, const char *code);
 int purple_verify(purple_t *p, const char *feature);
+int purple_checkpoint(purple_t *p, const char *name, const char *feature);
+int purple_is_strict_checkpoint(const char *product_id, const char *app_version, const char *seed, const char *name);
+int purple_debugger_attached(void);
 long purple_features(const purple_state *s, char *out, size_t cap);
 purple_usage purple_usage_of(const purple_state *s);
 purple_usage purple_record_usage(purple_t *p, long amount);

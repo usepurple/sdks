@@ -39,7 +39,7 @@ import java.util.function.LongConsumer;
 import java.util.function.Supplier;
 
 public final class PurpleClient implements AutoCloseable {
-    public static final String VERSION = "1.2.0";
+    public static final String VERSION = "1.3.0";
     static final String UNREACHABLE = "Couldn't reach the license server. Check your internet connection and try again.";
     private static final List<String> KEPT_REFUSALS = Arrays.asList("disabled", "expired", "wrong_version", "no_launches", "tampered", "vm_limit");
     private static final DateTimeFormatter MILLIS = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'").withZone(ZoneOffset.UTC);
@@ -425,6 +425,45 @@ public final class PurpleClient implements AutoCloseable {
         refreshIfStale(st);
         if (!st.valid) return false;
         return feature == null || hasCode(st, feature);
+    }
+
+    public static boolean isStrictCheckpoint(String productId, String appVersion, String seed, String name) {
+        return (sha256(("purple-checkpoint-v1:" + productId + ":" + appVersion + ":" + seed + ":" + name).getBytes(StandardCharsets.UTF_8))[0] & 0xff) < 128;
+    }
+
+    public boolean checkpoint(String name) { return checkpoint(name, null); }
+
+    public boolean checkpoint(String name, String feature) {
+        if (name == null || name.isEmpty() || !verify(feature)) return false;
+        LicenseState st = status();
+        String seed = st.license != null ? Json.str(st.license.getRaw(), "check_seed") : null;
+        if (!isStrictCheckpoint(o.productId, o.appVersion, seed != null ? seed : "", name)) return true;
+        if (o.integrityCheck) {
+            String rep = o.integrityReport != null ? o.integrityReport.get() : integrityReport(o.codeFile != null ? o.codeFile : defaultCodeFile());
+            if (rep != null && rep.contains("\"signed\":false")) return false;
+        }
+        return !(o.antiDebug && debuggerAttached());
+    }
+
+    public static boolean debuggerAttached() {
+        try {
+            Class<?> debug = Class.forName("android.os.Debug");
+            if (Boolean.TRUE.equals(debug.getMethod("isDebuggerConnected").invoke(null))) return true;
+        } catch (Throwable ignored) { }
+        try {
+            Class<?> mf = Class.forName("java.lang.management.ManagementFactory");
+            Object bean = mf.getMethod("getRuntimeMXBean").invoke(null);
+            Object args = bean.getClass().getMethod("getInputArguments").invoke(bean);
+            if (args instanceof List) for (Object a : (List<?>) args) {
+                String s = String.valueOf(a);
+                if (s.startsWith("-agentlib:jdwp") || s.startsWith("-Xrunjdwp") || s.startsWith("-agentpath:") && s.contains("jdwp")) return true;
+            }
+        } catch (Throwable ignored) { }
+        try {
+            for (String line : Files.readAllLines(new File("/proc/self/status").toPath(), StandardCharsets.UTF_8))
+                if (line.startsWith("TracerPid:")) return !line.substring(10).trim().equals("0");
+        } catch (Throwable ignored) { }
+        return false;
     }
 
     private final Object refreshGate = new Object();

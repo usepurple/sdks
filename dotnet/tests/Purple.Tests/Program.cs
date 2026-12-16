@@ -311,7 +311,12 @@ if (Environment.GetEnvironmentVariable("PURPLE_PROTECTED") is string pf && Envir
     {
         Check(await p.CheckFeatureAsync(S(n, "feature")) && !await p.CheckFeatureAsync(S(n, "missing_feature")), "offline, the saved reply decides");
         Check(p.Verify() && p.Verify(S(n, "feature")) && !p.Verify(S(n, "missing_feature")), "Verify checks the saved reply and the feature");
+        Check(p.Checkpoint("save") && p.Checkpoint("render", S(n, "feature")) && !p.Checkpoint("render", S(n, "missing_feature")) && !p.Checkpoint(""), "checkpoints need a valid license and their feature");
     }
+    var cp = v.GetProperty("checkpoints");
+    foreach (var c in cp.GetProperty("cases").EnumerateArray())
+        Check(PurpleClient.IsStrictCheckpoint(S(cp, "productId"), S(c, "version"), S(c, "seed"), S(c, "name")) == c.GetProperty("strict").GetBoolean(), "checkpoint " + S(c, "version") + " " + S(c, "name"));
+    Check(!PurpleClient.DebuggerAttached(), "no debugger attached to the tests");
     var code = Path.GetTempFileName();
     File.WriteAllText(code, "app code");
     var rep = PurpleClient.IntegrityReport(code);

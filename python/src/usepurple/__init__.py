@@ -34,11 +34,12 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Protocol
 
 from . import _chacha, _ed25519
 
-__version__ = "1.2.0"
+__version__ = "1.3.0"
 __all__ = [
     "Purple", "LicenseState", "License", "Reason", "Outcome", "Usage", "UsageResult", "Bundle", "Update", "UpdateFile", "UpdateCheck",
     "Store", "FileStore", "MemoryStore", "verify_signature", "decode_payload", "device_id_for", "raw_machine_id",
     "managed_license_key", "open_sealed", "integrity_report", "vm_classify", "vm_report", "compare_versions",
+    "is_strict_checkpoint", "debugger_attached",
 ]
 
 DEFAULT_API = "https://api.usepurple.dev"
@@ -609,6 +610,40 @@ def open_sealed(device_secret: str, instance_id: str, sealed: Dict[str, Any]) ->
     return _chacha.open_sealed(d(device_secret), d(sealed["nonce"]), d(sealed["data"]), instance_id.encode()).decode("utf-8")
 
 
+def is_strict_checkpoint(product_id: str, app_version: str, seed: str, name: str) -> bool:
+    return hashlib.sha256(f"purple-checkpoint-v1:{product_id}:{app_version}:{seed}:{name}".encode("utf-8")).digest()[0] < 128
+
+
+def debugger_attached() -> bool:
+    if sys.gettrace() is not None:
+        return True
+    monitoring = getattr(sys, "monitoring", None)
+    if monitoring is not None:
+        try:
+            if monitoring.get_tool(monitoring.DEBUGGER_ID) is not None:
+                return True
+        except Exception:
+            pass
+    try:
+        if sys.platform == "win32":
+            import ctypes
+            k = ctypes.windll.kernel32  # type: ignore[attr-defined]
+            if k.IsDebuggerPresent():
+                return True
+            present = ctypes.c_int(0)
+            return bool(k.CheckRemoteDebuggerPresent(k.GetCurrentProcess(), ctypes.byref(present))) and present.value != 0
+        if sys.platform == "darwin":
+            out = subprocess.run(["/bin/ps", "-o", "stat=", "-p", str(os.getpid())], capture_output=True, text=True, timeout=5).stdout
+            return "X" in out
+        with open("/proc/self/status", encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("TracerPid:"):
+                    return line.split(":", 1)[1].strip() != "0"
+    except Exception:
+        pass
+    return False
+
+
 class Purple:
     def __init__(
         self,
@@ -628,6 +663,7 @@ class Purple:
         integrity_check: bool = True,
         code_file: Optional[str] = None,
         vm_check: bool = True,
+        anti_debug: bool = False,
         bundle_id: Optional[str] = None,
         vendor: Optional[str] = None,
         app_name: Optional[str] = None,
@@ -678,6 +714,7 @@ class Purple:
         self._refreshing = False
         self._last_refresh = 0
         self._vm_check = vm_check
+        self._anti_debug = anti_debug
         self.bundle_id, self.vendor, self.app_name = bundle_id, vendor, app_name
         if proxy is False:
             handler = urllib.request.ProxyHandler({})
@@ -1025,6 +1062,19 @@ class Purple:
         if not st.valid:
             return False
         return feature in st.license.features if feature and st.license is not None else True
+
+    def checkpoint(self, name: str, feature: Optional[str] = None) -> bool:
+        if not name or not self.verify(feature):
+            return False
+        lic = self.status().license
+        seed = lic.raw.get("check_seed") if lic is not None else None
+        if not is_strict_checkpoint(self.product_id, self.app_version, seed if isinstance(seed, str) else "", name):
+            return True
+        if self._integrity:
+            rep = integrity_report(None, self.code_file)
+            if rep and '"signed":false' in rep:
+                return False
+        return not (self._anti_debug and debugger_attached())
 
     def _refresh_if_stale(self, st: LicenseState) -> None:
         if self._refreshing or (not st.license_key and not (st.license is not None and st.license.trial)):

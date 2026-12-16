@@ -116,6 +116,22 @@ if !client.Verify("export_pdf") {
 }
 ```
 
+## Checkpoints and debuggers
+
+A checkpoint is a check like the one above that also moves with every release. Give each one its own name. Each
+version of the app picks about half of the names to also check that the app's signature is intact and, with
+`AntiDebug: true` on, that no debugger is attached. A crack made for one version misses the strict checks of the next, and
+Move the checkpoints now, on the product's Tamper checks page, changes the set without a release. `purple.DebuggerAttached()` asks directly.
+
+```go
+client, _ := purple.New(purple.Options{ProductID: "prod_...", PublicKeys: []string{"YOUR_PUBLIC_KEY"}, AppVersion: "2.4.1", AntiDebug: true})
+
+if !client.Checkpoint("export", "export_pdf") {
+	showLicenseWindow()
+	return
+}
+```
+
 ## Usage-based licenses
 
 A tier can give each key a number of units, such as exports, minutes or credits, per month, per year or in total. Before

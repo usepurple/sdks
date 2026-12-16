@@ -438,5 +438,119 @@
     "other_nonce": "Qq0aZ1yX8wVu7tSr6PoN5m",
     "feature": "export_pdf",
     "missing_feature": "sso"
+  },
+  "checkpoints": {
+    "note": "strict(productId, appVersion, seed, name) is true when the first byte of SHA-256(\"purple-checkpoint-v1:{productId}:{appVersion}:{seed}:{name}\") is below 128. The seed is the signed reply's check_seed, or an empty string.",
+    "productId": "prod_test",
+    "cases": [
+      {
+        "version": "2.4.0",
+        "seed": "",
+        "name": "export",
+        "strict": false
+      },
+      {
+        "version": "2.4.0",
+        "seed": "",
+        "name": "save",
+        "strict": false
+      },
+      {
+        "version": "2.4.0",
+        "seed": "",
+        "name": "print",
+        "strict": true
+      },
+      {
+        "version": "2.4.0",
+        "seed": "",
+        "name": "sync",
+        "strict": true
+      },
+      {
+        "version": "2.4.0",
+        "seed": "",
+        "name": "open",
+        "strict": true
+      },
+      {
+        "version": "2.4.0",
+        "seed": "",
+        "name": "render",
+        "strict": false
+      },
+      {
+        "version": "2.4.1",
+        "seed": "",
+        "name": "export",
+        "strict": false
+      },
+      {
+        "version": "2.4.1",
+        "seed": "",
+        "name": "save",
+        "strict": true
+      },
+      {
+        "version": "2.4.1",
+        "seed": "",
+        "name": "print",
+        "strict": false
+      },
+      {
+        "version": "2.4.1",
+        "seed": "",
+        "name": "sync",
+        "strict": true
+      },
+      {
+        "version": "2.4.1",
+        "seed": "",
+        "name": "open",
+        "strict": true
+      },
+      {
+        "version": "2.4.1",
+        "seed": "",
+        "name": "render",
+        "strict": true
+      },
+      {
+        "version": "2.4.1",
+        "seed": "Wq3vT8mZ1pXc6bYh0dLr",
+        "name": "export",
+        "strict": true
+      },
+      {
+        "version": "2.4.1",
+        "seed": "Wq3vT8mZ1pXc6bYh0dLr",
+        "name": "save",
+        "strict": true
+      },
+      {
+        "version": "2.4.1",
+        "seed": "Wq3vT8mZ1pXc6bYh0dLr",
+        "name": "print",
+        "strict": true
+      },
+      {
+        "version": "2.4.1",
+        "seed": "Wq3vT8mZ1pXc6bYh0dLr",
+        "name": "sync",
+        "strict": false
+      },
+      {
+        "version": "2.4.1",
+        "seed": "Wq3vT8mZ1pXc6bYh0dLr",
+        "name": "open",
+        "strict": true
+      },
+      {
+        "version": "2.4.1",
+        "seed": "Wq3vT8mZ1pXc6bYh0dLr",
+        "name": "render",
+        "strict": false
+      }
+    ]
   }
 }

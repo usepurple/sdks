@@ -14,11 +14,12 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync, createWriteStream, rmSync } from "node:fs";
 import { hostname, homedir, platform as osPlatform, arch as osArch, release as osRelease } from "node:os";
 import { dirname, join } from "node:path";
+import { url as inspectorUrl } from "node:inspector";
 import { managedLicenseKey, proxyFetch, proxyFor } from "./business.js";
 
 export { managedLicenseKey, proxyFor } from "./business.js";
 
-export const VERSION = "1.2.0";
+export const VERSION = "1.3.0";
 const BAD_KEY = "purple: a public key isn't a purple signing key. Copy it again from Settings, Developers, Signing keys.";
 const DEFAULT_API = "https://api.usepurple.dev";
 const DAY = 86_400_000;
@@ -90,6 +91,7 @@ export interface SignedLicense {
   heartbeat_seconds?: number | null;
   bundle?: { id: string; name: string; tier_id: string; tier: string } | null;
   nonce?: string;
+  check_seed?: string;
   [extra: string]: unknown;
 }
 
@@ -219,6 +221,7 @@ export interface PurpleOptions {
   integrityCheck?: boolean;
   codeFile?: string;
   vmCheck?: boolean;
+  antiDebug?: boolean;
   /** Mac: the app's bundle ID, whose managed preferences (a configuration profile) can set LicenseKey. */
   bundleId?: string;
   /** Windows: the policy folders, HKLM\SOFTWARE\Policies\<vendor>\<appName>, whose LicenseKey value IT can set. */
@@ -327,6 +330,26 @@ export function defaultCodeFile(): string | undefined {
   if (!process.versions.electron || !res) return undefined;
   const asar = join(res, "app.asar");
   return existsSync(asar) ? asar : undefined;
+}
+
+export function isStrictCheckpoint(productId: string, appVersion: string, seed: string, name: string): boolean {
+  return createHash("sha256").update(`purple-checkpoint-v1:${productId}:${appVersion}:${seed}:${name}`, "utf8").digest()[0]! < 128;
+}
+
+export function debuggerAttached(): boolean {
+  try { if (inspectorUrl()) return true; } catch { }
+  if (process.execArgv.some((a) => /^--inspect(-brk|-port)?(=|$)/.test(a))) return true;
+  try {
+    if (osPlatform() === "darwin") {
+      const r = spawnSync("/bin/ps", ["-o", "stat=", "-p", String(process.pid)], { timeout: 5000, encoding: "utf8" });
+      return typeof r.stdout === "string" && r.stdout.includes("X");
+    }
+    if (osPlatform() === "linux") {
+      const m = readFileSync("/proc/self/status", "utf8").match(/^TracerPid:\s*(\d+)/m);
+      return Boolean(m && m[1] !== "0");
+    }
+  } catch { }
+  return false;
 }
 
 /**
@@ -783,6 +806,15 @@ export class Purple {
     this.refreshIfStale(st);
     if (!st.valid) return false;
     return feature ? Array.isArray(st.license?.features) && st.license!.features!.includes(feature) : true;
+  }
+
+  checkpoint(name: string, feature?: string): boolean {
+    if (!name || !this.verify(feature)) return false;
+    const seed = this.status().license?.check_seed ?? "";
+    if (!isStrictCheckpoint(this.options.productId, this.options.appVersion, seed, name)) return true;
+    if (this.options.integrityCheck !== false && integrityReport(process.execPath, this.options.codeFile ?? defaultCodeFile())?.includes('"signed":false')) return false;
+    if (this.options.antiDebug && debuggerAttached()) return false;
+    return true;
   }
 
   private refreshing = false;

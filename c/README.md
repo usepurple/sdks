@@ -78,6 +78,21 @@ void on_save(void) {
 }
 ```
 
+## Checkpoints and debuggers
+
+A checkpoint is a check like the one above that also moves with every release. Give each one its own name. Each
+version of the app picks about half of the names to also check that the app's signature is intact and, with
+`anti_debug = 1` on, that no debugger is attached. A crack made for one version misses the strict checks of the next, and
+Move the checkpoints now, on the product's Tamper checks page, changes the set without a release. `purple_debugger_attached()` asks directly.
+
+```c
+cfg.anti_debug = 1;
+
+void on_export(void) {
+    if (!purple_checkpoint(p, "export", "export_pdf")) { show_license_window(NULL); return; }
+}
+```
+
 ## Usage-based licenses
 
 A tier can give each key a number of units, such as exports, minutes or credits, per month, per year or in total. Before the app does the work, it records the units with purple. purple counts them only while the key works and units are left, so do the work only when the result is ok. A negative amount gives units back. Recording needs the internet; the count from the last signed reply is there offline too. `left` is -1 when there's no limit, and `purple_usage_of(&state)` reads the count without the network.

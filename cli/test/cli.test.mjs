@@ -194,3 +194,33 @@ test("against a real purple API", { skip: !live }, async () => {
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("checkpoints match the shared vector", async () => {
+  const { isStrictCheckpoint, checkpoints, parseArgs } = await import("../purple.mjs");
+  const { readFileSync } = await import("node:fs");
+  const v = JSON.parse(readFileSync(new URL("../../testdata/vectors.json", import.meta.url), "utf8")).checkpoints;
+  for (const k of v.cases) assert.strictEqual(isStrictCheckpoint(v.productId, k.version, k.seed, k.name), k.strict, JSON.stringify(k));
+  const o = parseArgs(["checkpoints", "2.4.1", "save", "export", "--product", v.productId, "--seed", ""], {});
+  const logged = [];
+  const out = await checkpoints(o, { log: (s) => logged.push(s) });
+  assert.deepStrictEqual(out, [{ name: "save", strict: true }, { name: "export", strict: false }]);
+  assert.match(logged.at(-1), /1 of 2 run the strict checks in 2\.4\.1/);
+  let asked = null;
+  const fetchImpl = async (url) => { asked = url; return new Response(JSON.stringify({ settings: { seed: "Wq3vT8mZ1pXc6bYh0dLr" } }), { status: 200, headers: { "content-type": "application/json" } }); };
+  const seeded = await checkpoints(parseArgs(["checkpoints", "2.4.1", "sync", "--product", v.productId], { PURPLE_API_KEY: "pk_test_x" }), { log: () => {}, fetchImpl });
+  assert.match(asked, /\/v1\/products\/prod_test\/tamper$/);
+  assert.deepStrictEqual(seeded, [{ name: "sync", strict: false }]);
+});
+
+test("names gives every purple function a random name", async () => {
+  const { namesHeader } = await import("../purple.mjs");
+  const { readFileSync } = await import("node:fs");
+  const h = namesHeader([readFileSync(new URL("../../c/include/purple.h", import.meta.url), "utf8"), readFileSync(new URL("../../c/src/purple_internal.h", import.meta.url), "utf8")]);
+  assert.match(h, /^#define purple_checkpoint f[0-9a-f]{10}$/m);
+  assert.match(h, /^#define purple_new f[0-9a-f]{10}$/m);
+  assert.match(h, /^#define pp_sha256_init f[0-9a-f]{10}$/m);
+  assert.doesNotMatch(h, /#define PURPLE_SDK_VERSION/);
+  const other = namesHeader([readFileSync(new URL("../../c/include/purple.h", import.meta.url), "utf8")]);
+  assert.notStrictEqual(h.match(/purple_new (\w+)/)[1], other.match(/purple_new (\w+)/)[1]);
+  assert.throws(() => namesHeader(["int main(void);"]), /No purple functions/);
+});

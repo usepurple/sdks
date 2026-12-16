@@ -442,6 +442,7 @@ pub struct Config {
     /// Tamper checks: send this app's code-signature report with each activation and check. Default true.
     pub integrity_check: bool,
     pub vm_check: bool,
+    pub anti_debug: bool,
     /// Mac: the app's bundle ID, whose managed preferences (a configuration profile) can set LicenseKey.
     pub bundle_id: Option<String>,
     /// Windows: HKLM\SOFTWARE\Policies\<vendor>\<app_name>, whose LicenseKey value IT can set.
@@ -481,6 +482,7 @@ impl Config {
             managed_key: true,
             integrity_check: true,
             vm_check: true,
+            anti_debug: false,
             bundle_id: None,
             vendor: None,
             app_name: None,
@@ -497,6 +499,7 @@ impl Config {
     /// Tamper checks (on by default): send whether this app's code signature is intact, and who signed it.
     pub fn integrity_check(mut self, on: bool) -> Self { self.integrity_check = on; self }
     pub fn vm_check(mut self, on: bool) -> Self { self.vm_check = on; self }
+    pub fn anti_debug(mut self, on: bool) -> Self { self.anti_debug = on; self }
     pub fn proxy(mut self, proxy: Proxy) -> Self { self.proxy = proxy; self }
     pub fn api_base(mut self, url: impl Into<String>) -> Self { self.api_base = url.into(); self }
     pub fn device_name(mut self, name: impl Into<String>) -> Self { self.device_name = name.into(); self }
@@ -560,6 +563,37 @@ pub fn verify_signature<K: AsRef<str>>(payload: &str, signature: &str, public_ke
         let Ok(raw) = <[u8; 32]>::try_from(raw.as_slice()) else { return false };
         VerifyingKey::from_bytes(&raw).map(|key| key.verify(payload.as_bytes(), &sig).is_ok()).unwrap_or(false)
     })
+}
+
+pub fn is_strict_checkpoint(product_id: &str, app_version: &str, seed: &str, name: &str) -> bool {
+    Sha256::digest(format!("purple-checkpoint-v1:{product_id}:{app_version}:{seed}:{name}").as_bytes())[0] < 128
+}
+
+#[cfg(windows)]
+#[link(name = "kernel32")]
+extern "system" {
+    fn IsDebuggerPresent() -> i32;
+    fn GetCurrentProcess() -> *mut std::ffi::c_void;
+    fn CheckRemoteDebuggerPresent(process: *mut std::ffi::c_void, present: *mut i32) -> i32;
+}
+
+pub fn debugger_attached() -> bool {
+    #[cfg(windows)]
+    {
+        let mut present = 0i32;
+        unsafe { IsDebuggerPresent() != 0 || (CheckRemoteDebuggerPresent(GetCurrentProcess(), &mut present) != 0 && present != 0) }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("/bin/ps").args(["-o", "stat=", "-p", &std::process::id().to_string()]).output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).contains('X')).unwrap_or(false)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        fs::read_to_string("/proc/self/status").ok()
+            .and_then(|s| s.lines().find(|l| l.starts_with("TracerPid:")).map(|l| l["TracerPid:".len()..].trim() != "0"))
+            .unwrap_or(false)
+    }
 }
 
 /// The signed license inside a payload (base64url JSON).
@@ -1256,6 +1290,16 @@ impl Purple {
             (Some(_), None) => false,
             _ => true,
         }
+    }
+
+    pub fn checkpoint(&self, name: &str, feature: Option<&str>) -> bool {
+        if name.is_empty() || !self.verify(feature) { return false; }
+        let c = &self.inner.cfg;
+        let st = self.status();
+        let seed = st.license.as_ref().and_then(|l| l.raw.get("check_seed")).and_then(Value::as_str).unwrap_or("");
+        if !is_strict_checkpoint(&c.product_id, &c.app_version, seed, name) { return true; }
+        if c.integrity_check && integrity_report().map(|r| r.contains("\"signed\":false")).unwrap_or(false) { return false; }
+        !(c.anti_debug && debugger_attached())
     }
 
     fn refresh_if_stale(&self, st: &LicenseState) {

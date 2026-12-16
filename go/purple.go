@@ -23,7 +23,7 @@ import (
 	"time"
 )
 
-const Version = "1.2.0"
+const Version = "1.3.0"
 
 const unreachable = "Couldn't reach the license server. Check your internet connection and try again."
 
@@ -288,6 +288,7 @@ type Options struct {
 	DisableManagedKey     bool
 	DisableIntegrityCheck bool
 	DisableVMCheck        bool
+	AntiDebug             bool
 	Vendor                string
 	AppName               string
 	BundleID              string
@@ -746,6 +747,33 @@ func (c *Client) Verify(feature ...string) bool {
 		if !hasCode(st, f) {
 			return false
 		}
+	}
+	return true
+}
+
+func IsStrictCheckpoint(productID, appVersion, seed, name string) bool {
+	h := sha256.Sum256([]byte("purple-checkpoint-v1:" + productID + ":" + appVersion + ":" + seed + ":" + name))
+	return h[0] < 128
+}
+
+func DebuggerAttached() bool { return nativeDebugger() }
+
+func (c *Client) Checkpoint(name string, feature ...string) bool {
+	if name == "" || !c.Verify(feature...) {
+		return false
+	}
+	seed := ""
+	if l := c.Status().License; l != nil {
+		seed = l.str("check_seed")
+	}
+	if !IsStrictCheckpoint(c.o.ProductID, c.o.AppVersion, seed, name) {
+		return true
+	}
+	if !c.o.DisableIntegrityCheck && strings.Contains(IntegrityReport(), `"signed":false`) {
+		return false
+	}
+	if c.o.AntiDebug && DebuggerAttached() {
+		return false
 	}
 	return true
 }

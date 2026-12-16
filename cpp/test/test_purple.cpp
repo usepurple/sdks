@@ -124,6 +124,9 @@ int main(int argc, char **argv) {
         CHECK(s.has_feature("export_pdf") && !s.has_feature("sso"), "has_feature");
         CHECK(c.verify() && c.verify("export_pdf") && !c.verify("sso"), "verify");
         CHECK(c.check_feature("export_pdf") && !c.check_feature("sso"), "check_feature offline uses the saved reply");
+        CHECK(c.checkpoint("save") && c.checkpoint("render", "export_pdf") && !c.checkpoint("render", "sso") && !c.checkpoint(""), "checkpoints");
+        CHECK(!purple::debugger_attached(), "no debugger attached");
+        CHECK(purple::is_strict_checkpoint("prod_test", "2.4.1", "", "save") && !purple::is_strict_checkpoint("prod_test", "2.4.1", "", "export"), "strict checkpoints rotate");
         std::remove(store);
     }
 

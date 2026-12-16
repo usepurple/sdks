@@ -273,6 +273,78 @@ The check is local. It sends nothing, collects nothing and changes nothing on th
 your app keeps running. Debug builds signed to run locally are ad hoc, so turn the self-check on for release builds
 only, or sign your debug builds with your Apple Development certificate.
 
+## Rotating checkpoints
+
+A crack patches the places where an app checks its license. Checkpoints make those places move with every release.
+Put a checkpoint in many parts of your app, each with its own name: opening a document, saving, exporting, syncing.
+Every checkpoint needs a valid license, offline, from the saved signed reply (and the feature you name, when you name
+one). On top of that, each version of your app picks about half of the names to also run the strict checks:
+
+- the app's own code signature must be intact (on macOS and Windows, where the SDK can tell);
+- with the anti-debug option on, no debugger may be attached.
+
+Which names are strict comes from the product, the app version and the product's seed, so the set changes with every
+release on its own. A crack made for one version patches the checkpoints that were strict there, and the next version
+checks in other places. On the product's Tamper checks page in purple, Move the checkpoints now picks a new seed, so
+every copy changes its set at its next check without a new release. The choice is the same in every SDK, and a
+checkpoint never needs the network.
+
+| SDK | Place a checkpoint |
+| --- | --- |
+| Node / Electron | `purple.checkpoint("export", "export_pdf")` |
+| Python | `purple.checkpoint("export", "export_pdf")` |
+| Rust | `purple.checkpoint("export", Some("export_pdf"))` |
+| Swift | `purple.checkpoint("export", feature: "export_pdf")` |
+| Java / Android | `purple.checkpoint("export", "export_pdf")` |
+| Go | `client.Checkpoint("export", "export_pdf")` |
+| .NET / Unity | `client.Checkpoint("export", "export_pdf")` |
+| C / C++ | `purple_checkpoint(p, "export", "export_pdf")` / `client.checkpoint("export", "export_pdf")` |
+| Unreal | `Checkpoint("export", "export_pdf")` or the Checkpoint node |
+
+The feature is optional. To see which names are strict in a version before you ship it, run
+`npx @usepurple/cli checkpoints 2.4.1 export save print sync --product prd_...`. Use at least six checkpoints so every
+version has a few strict ones, and keep a checkpoint's name the same from release to release.
+
+## Debugger detection
+
+Every SDK can tell when a debugger is attached to the app. The C, C++, Unreal, .NET, Unity, Go, Python and Rust SDKs
+notice a native debugger on Windows, macOS and Linux, Swift on macOS, Node on macOS and Linux, and Java on Linux and
+Android. Each also notices the language's own debugger where it has one: the Node inspector, Python debuggers, Java's
+JDWP, Android's debugger and the .NET debugger. Turn on the anti-debug option and strict checkpoints fail while one is attached, so a crack can't step
+through the strict checks to see what they look at. Or ask the SDK yourself and decide what your app does.
+
+| SDK | Turn it on | Ask directly |
+| --- | --- | --- |
+| Node / Electron | `antiDebug: true` | `debuggerAttached()` |
+| Python | `anti_debug=True` | `usepurple.debugger_attached()` |
+| Rust | `Config::anti_debug(true)` | `usepurple::debugger_attached()` |
+| Swift | `antiDebug: true` | `Purple.debuggerAttached()` |
+| Java / Android | `PurpleOptions.antiDebug(true)` | `PurpleClient.debuggerAttached()` |
+| Go | `Options.AntiDebug` | `purple.DebuggerAttached()` |
+| .NET / Unity | `PurpleOptions.AntiDebug` | `PurpleClient.DebuggerAttached()` |
+| C / C++ | `anti_debug = 1` / `config.anti_debug = true` | `purple_debugger_attached()` / `purple::debugger_attached()` |
+| Unreal | | `DebuggerAttached()` |
+
+It's off by default, because you debug your own app. Turn it on for release builds only. Like the self-check, it sends
+nothing and changes nothing on the computer: a strict checkpoint just answers false.
+
+## Hiding the licensing code
+
+The fewer clues a crack has, the longer it takes to find the checks. A few steps for every release:
+
+- **C and C++:** `npx @usepurple/cli names` writes a header that gives every function in the C SDK a random name.
+  Build the SDK and your app with it (`-include purple_names.h`, or `/FI` with MSVC), and make a new one each release,
+  so the names change too. Strip the symbols from release builds as well.
+- **Swift:** build releases with symbols stripped (Strip Linked Product and Dead Code Stripping, both on by default for
+  Release).
+- **.NET and Unity:** run an obfuscator on release builds. Leave the `UsePurple` namespace's public names as they are,
+  since they're called by name.
+- **Java and Android:** R8 or ProGuard. The Android library ships its own keep rules, so nothing else is needed.
+- **Node and Electron:** bundle and minify the main process, or compile it to bytecode.
+- **Python:** compile the app, for example with Nuitka.
+
+None of this changes how the SDK talks to purple, so it works with every feature above.
+
 ## Virtual machines
 
 With each activation, check and trial, every SDK tells purple whether the app is running in a virtual machine, and

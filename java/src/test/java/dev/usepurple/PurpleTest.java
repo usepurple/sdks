@@ -108,6 +108,26 @@ public final class PurpleTest {
             }
         }
 
+        {
+            Map<String, Object> cp = obj(v, "checkpoints");
+            for (Object c : (List<?>) cp.get("cases")) {
+                @SuppressWarnings("unchecked") Map<String, Object> m = (Map<String, Object>) c;
+                boolean got = PurpleClient.isStrictCheckpoint(s(cp, "productId"), s(m, "version"), s(m, "seed"), s(m, "name"));
+                check(got == Boolean.TRUE.equals(m.get("strict")), "checkpoint " + s(m, "version") + " " + s(m, "name") + " gave " + got);
+            }
+            Map<String, Object> f = obj(v, "features");
+            MemoryStore store = new MemoryStore();
+            store.write(saved(f));
+            try (PurpleClient p = new PurpleClient(new PurpleOptions().productId("prod_test").publicKeys(s(f, "public_key")).appVersion("2.4.1").store(store).machineId("abc-123")
+                    .now(() -> Instant.parse("2026-12-05T00:00:00Z")).proxy("none").heartbeat(false).vmCheck(false).antiDebug(true).apiBase("http://127.0.0.1:9"))) {
+                check(p.checkpoint("save") && p.checkpoint("render", "export_pdf") && !p.checkpoint("render", "sso") && !p.checkpoint(""), "checkpoints need a valid license and their feature");
+            }
+            try (PurpleClient p = new PurpleClient(new PurpleOptions().productId("prod_test").publicKeys(s(f, "public_key")).appVersion("2.4.1").store(new MemoryStore()).machineId("abc-123")
+                    .proxy("none").heartbeat(false).vmCheck(false).apiBase("http://127.0.0.1:9"))) {
+                check(!p.checkpoint("save"), "no checkpoint passes without a license");
+            }
+            check(!PurpleClient.debuggerAttached(), "no debugger attached to the tests");
+        }
         for (Object c : (List<?>) obj(v, "vm").get("cases")) {
             @SuppressWarnings("unchecked") Map<String, Object> m = (Map<String, Object>) c;
             String got = PurpleClient.vmClassify(s(m, "vendor"), s(m, "product"), Boolean.TRUE.equals(m.get("hypervisor")));

@@ -243,6 +243,21 @@ bool UPurpleSubsystem::Verify(const FString& Feature)
 	return Quick(*Handle, [F](purple_t* P) { return purple_verify(P, F) == 1; });
 }
 
+bool UPurpleSubsystem::Checkpoint(const FString& Name, const FString& Feature)
+{
+	if (!Handle || Name.IsEmpty()) return false;
+	const FTCHARToUTF8 N(*Name);
+	const FTCHARToUTF8 U(*Feature);
+	const char* NamePtr = reinterpret_cast<const char*>(N.Get());
+	const char* F = Feature.IsEmpty() ? nullptr : reinterpret_cast<const char*>(U.Get());
+	return Quick(*Handle, [NamePtr, F](purple_t* P) { return purple_checkpoint(P, NamePtr, F) == 1; });
+}
+
+bool UPurpleSubsystem::DebuggerAttached()
+{
+	return purple_debugger_attached() == 1;
+}
+
 void UPurpleSubsystem::CheckFeature(const FString& Code, FOnPurpleDone Done)
 {
 	const FString C = Code;

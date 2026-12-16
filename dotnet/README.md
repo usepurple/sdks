@@ -74,6 +74,22 @@ void Save()
 }
 ```
 
+## Checkpoints and debuggers
+
+A checkpoint is a check like the one above that also moves with every release. Give each one its own name. Each
+version of the app picks about half of the names to also check that the app's signature is intact and, with
+`AntiDebug = true` on, that no debugger is attached. A crack made for one version misses the strict checks of the next, and
+Move the checkpoints now, on the product's Tamper checks page, changes the set without a release. `PurpleClient.DebuggerAttached()` asks directly.
+
+```csharp
+var client = new PurpleClient(new PurpleOptions { ProductId = "prod_...", PublicKeys = new[] { "YOUR_PUBLIC_KEY" }, AppVersion = "2.4.1", AntiDebug = true });
+
+void Export()
+{
+    if (!client.Checkpoint("export", "export_pdf")) { ShowLicenseWindow(); return; }
+}
+```
+
 ## Usage-based licenses
 
 A tier can give each key a number of units, such as exports, minutes or credits, per month, per year or in total. Before the app does the work, it records the units with purple. purple counts them only while the key works and units are left, so do the work only when the result is ok. A negative amount gives units back. Recording needs the internet; the count from the last signed reply is there offline too.

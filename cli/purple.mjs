@@ -1,8 +1,8 @@
-import { createHash } from "node:crypto";
-import { open, readdir, readFile, stat, appendFile } from "node:fs/promises";
+import { createHash, randomBytes } from "node:crypto";
+import { open, readdir, readFile, stat, appendFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 
-export const VERSION = "1.2.0";
+export const VERSION = "1.3.0";
 export const DEFAULT_BASE = "https://api.usepurple.dev";
 
 const HELP = `purple ${VERSION}
@@ -12,6 +12,8 @@ Upload builds to purple and publish the release, from CI or your own computer.
 Usage:
   purple release <version> --product <id> [options]
   purple builds add <version> <app> [<app>...] --product <id> [--os <system>] [--label <text>]
+  purple checkpoints <version> <name> [<name>...] --product <id> [--seed <seed>]
+  purple names <file> [<file>...] [--out <file>]
 
 Options:
   --product <id>        The product's ID, from its page in the dashboard.
@@ -33,6 +35,16 @@ app.asar, or any file that holds your code. Run it after signing, since signing 
   --os <system>         mac, windows, linux, android or any. Guessed from the app when left out.
   --label <text>        A note shown with the build, like "Apple silicon".
 
+checkpoints shows which of your checkpoint names run the strict checks in a version. Without
+--seed, the product's current seed is read with PURPLE_API_KEY, or none is used.
+
+names writes a C header that gives every purple function in the files you name a random name, so
+a cracker can't find the licensing code by its symbols. Give it the C SDK's headers and sources
+(include/purple.h, src/purple_internal.h, src/purple.c, src/purple_util.c and
+vendor/monocypher/monocypher.h), then compile the SDK and your app with it: -include purple_names.h
+(GCC and Clang) or /FI purple_names.h (MSVC). Make a new one each release.
+  --out <file>          Where to write it. Defaults to the screen.
+
 A spec is a path or address, then optional settings, separated by commas:
   dist/MyApp-2.4.1.dmg
   "dist/MyApp-*.exe, arch=x64"
@@ -49,7 +61,7 @@ and PURPLE_API_BASE.`;
 const truthy = (v) => /^(1|true|yes|on)$/i.test(String(v ?? "").trim());
 const lines = (v) => String(v ?? "").split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
 
-const KNOWN = ["product", "channel", "build", "notes", "notes-file", "file", "link", "rollout", "api", "publish", "replace", "help", "version", "os", "label"];
+const KNOWN = ["product", "channel", "build", "notes", "notes-file", "file", "link", "rollout", "api", "publish", "replace", "help", "version", "os", "label", "seed", "out"];
 
 export function parseArgs(argv, env = {}) {
   const o = { files: [], links: [] };
@@ -79,6 +91,8 @@ export function parseArgs(argv, env = {}) {
       case "version": o.showVersion = true; break;
       case "os": o.os = value; break;
       case "label": o.label = value; break;
+      case "seed": o.seed = value; break;
+      case "out": o.out = value; break;
       default: throw new Error(`Unknown option --${name}. Run purple --help.`);
     }
   }
@@ -87,6 +101,11 @@ export function parseArgs(argv, env = {}) {
     o.sub = rest[1];
     o.version = rest[2] ?? env.PURPLE_VERSION;
     o.paths = rest.slice(3);
+  } else if (o.command === "checkpoints") {
+    o.version = rest[1] ?? env.PURPLE_VERSION;
+    o.names = rest.slice(2);
+  } else if (o.command === "names") {
+    o.paths = rest.slice(1);
   } else {
     o.version = rest[1] ?? env.PURPLE_VERSION;
     if (rest.length > 2) throw new Error(`Unexpected ${rest.slice(2).join(" ")}. Put each file after --file.`);
@@ -360,11 +379,65 @@ export async function addBuilds(o, { log = console.log, fetchImpl } = {}) {
   return done;
 }
 
+export function isStrictCheckpoint(productId, appVersion, seed, name) {
+  return createHash("sha256").update(`purple-checkpoint-v1:${productId}:${appVersion}:${seed}:${name}`, "utf8").digest()[0] < 128;
+}
+
+export async function checkpoints(o, { log = console.log, fetchImpl } = {}) {
+  if (!o.product) throw new Error("Say which product with --product (its ID is on the product's page).");
+  if (!o.version) throw new Error("Give the version, like: purple checkpoints 2.4.1 export save print --product prd_...");
+  if (!o.names?.length) throw new Error("Give the checkpoint names after the version.");
+  let seed = o.seed;
+  if (seed === undefined && o.apiKey) seed = (await new Api(o.api, o.apiKey, fetchImpl).call("GET", `/products/${encodeURIComponent(o.product)}/tamper`))?.settings?.seed ?? "";
+  seed ??= "";
+  const out = o.names.map((name) => ({ name, strict: isStrictCheckpoint(o.product, o.version, seed, name) }));
+  for (const c of out) log(`${c.strict ? "strict" : "light "}  ${c.name}`);
+  const strict = out.filter((c) => c.strict).length;
+  log(`${strict} of ${out.length} run the strict checks in ${o.version}${seed ? "" : " (no seed)"}.`);
+  if (!strict) log("None of these are strict in this version. Add more checkpoints, or move them in the dashboard.");
+  return out;
+}
+
+export function namesHeader(sources, random = (n) => randomBytes(n)) {
+  const found = new Set();
+  for (const text of sources) {
+    for (const line of text.split(/\r?\n/)) {
+      if (/^\s*#/.test(line)) continue;
+      for (const m of line.matchAll(/\b((?:purple|pp|crypto)_\w+)\s*\(/g)) found.add(m[1]);
+    }
+  }
+  const list = [...found].sort();
+  if (!list.length) throw new Error("No purple functions found. Give the C SDK's purple.h, purple_internal.h, purple.c, purple_util.c and monocypher.h.");
+  const tag = "_" + random(4).toString("hex");
+  const used = new Set();
+  const lines = list.map((name) => {
+    let alias;
+    do { alias = "f" + random(5).toString("hex"); } while (used.has(alias));
+    used.add(alias);
+    return `#define ${name} ${alias}`;
+  });
+  return `#ifndef PURPLE_NAMES${tag}\n#define PURPLE_NAMES${tag}\n${lines.join("\n")}\n#endif\n`;
+}
+
+export async function names(o, { log = console.log } = {}) {
+  if (!o.paths?.length) throw new Error("Give the C SDK's files, like: purple names include/purple.h src/purple_internal.h src/purple.c src/purple_util.c vendor/monocypher/monocypher.h --out purple_names.h");
+  const header = namesHeader(await Promise.all(o.paths.map((p) => readFile(p, "utf8"))));
+  if (o.out) {
+    await writeFile(o.out, header);
+    log(`Wrote ${header.split("\n").filter((l) => l.startsWith("#define ") && l.split(" ").length === 3).length} names to ${o.out}.`);
+  } else {
+    process.stdout.write(header);
+  }
+  return header;
+}
+
 export async function main(argv, env = process.env) {
   const o = parseArgs(argv, env);
   if (o.showVersion) { console.log(VERSION); return 0; }
   if (o.help || !o.command) { console.log(HELP); return o.help ? 0 : 1; }
   if (o.command === "builds") { await addBuilds(o); return 0; }
+  if (o.command === "checkpoints") { await checkpoints(o); return 0; }
+  if (o.command === "names") { await names(o); return 0; }
   if (o.command !== "release") throw new Error(`Unknown command "${o.command}". Run purple --help.`);
   const rel = await release(o);
   if (env.GITHUB_OUTPUT) await appendFile(env.GITHUB_OUTPUT, `release-id=${rel.id}\nstatus=${rel.status}\n`);

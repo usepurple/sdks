@@ -213,6 +213,7 @@ namespace UsePurple
         public bool IntegrityCheck { get; set; } = true;
         public bool VmCheck { get; set; } = true;
         public string? CodeFile { get; set; }
+        public bool AntiDebug { get; set; }
         /// <summary>Windows: IT sets the key at HKLM\SOFTWARE\Policies\&lt;Vendor&gt;\&lt;AppName&gt;, value LicenseKey.</summary>
         public string? Vendor { get; set; }
         public string? AppName { get; set; }
@@ -225,7 +226,7 @@ namespace UsePurple
     /// <summary>purple licensing and updates. Thread-safe for one call at a time per instance.</summary>
     public sealed partial class PurpleClient : IDisposable
     {
-        public const string Version = "1.2.0";
+        public const string Version = "1.3.0";
         readonly PurpleOptions o;
         readonly IStore store;
         readonly HttpClient http;
@@ -541,6 +542,51 @@ namespace UsePurple
             RefreshIfStale(st);
             if (!st.Valid) return false;
             return feature == null || HasCode(st, feature);
+        }
+
+        public static bool IsStrictCheckpoint(string productId, string appVersion, string seed, string name)
+        {
+            using (var h = SHA256.Create())
+                return h.ComputeHash(Encoding.UTF8.GetBytes("purple-checkpoint-v1:" + productId + ":" + appVersion + ":" + seed + ":" + name))[0] < 128;
+        }
+
+        public bool Checkpoint(string name, string? feature = null)
+        {
+            if (string.IsNullOrEmpty(name) || !Verify(feature)) return false;
+            var seed = Json.Str(Status().License?.Raw, "check_seed") ?? "";
+            if (!IsStrictCheckpoint(o.ProductId, o.AppVersion, seed, name)) return true;
+            if (o.IntegrityCheck && IntegrityReport() is string rep && rep.Contains("\"signed\":false")) return false;
+            if (o.AntiDebug && DebuggerAttached()) return false;
+            return true;
+        }
+
+        [DllImport("kernel32.dll")] static extern bool IsDebuggerPresent();
+        [DllImport("kernel32.dll", SetLastError = true)] static extern bool CheckRemoteDebuggerPresent(IntPtr process, ref bool present);
+        [DllImport("libc", EntryPoint = "sysctl")] static extern int Sysctl(int[] name, uint namelen, byte[] oldp, ref IntPtr oldlenp, IntPtr newp, IntPtr newlen);
+
+        public static bool DebuggerAttached()
+        {
+            if (Debugger.IsAttached) return true;
+            try
+            {
+                if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
+                {
+                    if (IsDebuggerPresent()) return true;
+                    var remote = false;
+                    return CheckRemoteDebuggerPresent(Process.GetCurrentProcess().Handle, ref remote) && remote;
+                }
+                if (RuntimeInformation.IsOSPlatform(OSPlatform.OSX))
+                {
+                    var info = new byte[648];
+                    var size = (IntPtr)info.Length;
+                    if (Sysctl(new[] { 1, 14, 1, Process.GetCurrentProcess().Id }, 4, info, ref size, IntPtr.Zero, IntPtr.Zero) != 0) return false;
+                    return (BitConverter.ToInt32(info, 32) & 0x800) != 0;
+                }
+                foreach (var line in File.ReadAllLines("/proc/self/status"))
+                    if (line.StartsWith("TracerPid:", StringComparison.Ordinal)) return line.Substring(10).Trim() != "0";
+            }
+            catch { }
+            return false;
         }
 
         readonly object refreshGate = new object();

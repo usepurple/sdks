@@ -157,6 +157,31 @@ final class PurpleTests: XCTestCase {
         XCTAssertFalse(p.verify(n["missing_feature"] as? String))
     }
 
+    func testCheckpoints() throws {
+        let c = v["checkpoints"] as! [String: Any]
+        let product = c["productId"] as! String
+        for k in c["cases"] as! [[String: Any]] {
+            XCTAssertEqual(Purple.isStrictCheckpoint(productId: product, appVersion: k["version"] as! String, seed: k["seed"] as! String, name: k["name"] as! String), k["strict"] as? Bool)
+        }
+        let n = v["nonce"] as! [String: Any]
+        let store = MemoryStore()
+        let saved: [String: Any] = ["v": 1, "license_key": "K", "instance_id": "inst-1", "payload": n["payload"] as! String, "signature": n["signature"] as! String,
+                                    "latest_seen": NSNull(), "beta": false, "beta_allowed": NSNull()]
+        store.write(try JSONSerialization.data(withJSONObject: saved))
+        let p = try Purple(productId: "prod_test", publicKeys: [n["public_key"] as! String], appVersion: "2.4.1", apiBase: URL(string: "http://127.0.0.1:9")!,
+                           store: store, now: { Purple.date("2026-12-05T00:00:00Z")! }, machineId: "abc-123", integrityCheck: false, vmCheck: false)
+        for k in (c["cases"] as! [[String: Any]]) where k["version"] as? String == "2.4.1" && (k["seed"] as? String ?? "").isEmpty {
+            let name = k["name"] as! String
+            XCTAssertTrue(p.checkpoint(name))
+        }
+        XCTAssertFalse(p.checkpoint(""))
+        XCTAssertFalse(p.checkpoint("export", feature: n["missing_feature"] as? String))
+        let empty = try Purple(productId: "prod_test", publicKeys: [n["public_key"] as! String], appVersion: "2.4.1", apiBase: URL(string: "http://127.0.0.1:9")!,
+                               store: MemoryStore(), machineId: "abc-123", integrityCheck: false, vmCheck: false)
+        XCTAssertFalse(empty.checkpoint("export"))
+        _ = Purple.debuggerAttached()
+    }
+
     func testVerifyRefreshesQuietlyWhenStale() async throws {
         let n = v["nonce"] as! [String: Any]
         let key = Curve25519.Signing.PrivateKey()

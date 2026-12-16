@@ -38,7 +38,7 @@
 struct purple_handle {
     char *product_id, *app_version, *app_released_at, *api_base, *device_name, *store_path, *machine_id;
     char *vendor, *app_name, *bundle_id, *proxy;   /* business deployment */
-    int managed_off, integrity_off, vm_off;
+    int managed_off, integrity_off, vm_off, anti_debug;
     char self_team[16];
     int self_thorough, self_done;
     purple_signature self_result;
@@ -637,6 +637,7 @@ purple_t *purple_new(const purple_config *cfg, char *err, size_t err_len) {
     p->managed_off = cfg->managed_key_off;
     p->integrity_off = cfg->integrity_check_off;
     p->vm_off = cfg->vm_check_off;
+    p->anti_debug = cfg->anti_debug ? 1 : 0;
     if (cfg->self_check_team_id && *cfg->self_check_team_id) pp_team_id(cfg->self_check_team_id, p->self_team);
     p->self_thorough = cfg->self_check_thorough ? 1 : 0;
     p->machine_id = dup_or_null(cfg->machine_id);
@@ -1536,6 +1537,65 @@ int purple_verify(purple_t *p, const char *feature) {
     r = purple_status(p);
     if (!r.valid) return 0;
     return !feature || purple_has_feature(&r, feature);
+}
+
+int purple_is_strict_checkpoint(const char *product_id, const char *app_version, const char *seed, const char *name) {
+    static const char tag[] = "purple-checkpoint-v1:";
+    pp_sha256 c;
+    uint8_t h[32];
+    pp_sha256_init(&c);
+    pp_sha256_update(&c, tag, sizeof tag - 1);
+    pp_sha256_update(&c, product_id ? product_id : "", strlen(product_id ? product_id : ""));
+    pp_sha256_update(&c, ":", 1);
+    pp_sha256_update(&c, app_version ? app_version : "", strlen(app_version ? app_version : ""));
+    pp_sha256_update(&c, ":", 1);
+    pp_sha256_update(&c, seed ? seed : "", strlen(seed ? seed : ""));
+    pp_sha256_update(&c, ":", 1);
+    pp_sha256_update(&c, name ? name : "", strlen(name ? name : ""));
+    pp_sha256_final(&c, h);
+    return h[0] < 128;
+}
+
+int purple_debugger_attached(void) {
+#if defined(_WIN32)
+    BOOL remote = FALSE;
+    if (IsDebuggerPresent()) return 1;
+    return CheckRemoteDebuggerPresent(GetCurrentProcess(), &remote) && remote ? 1 : 0;
+#elif defined(__APPLE__)
+    struct kinfo_proc info;
+    size_t size = sizeof info;
+    int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, 0};
+    mib[3] = (int)getpid();
+    memset(&info, 0, sizeof info);
+    if (sysctl(mib, 4, &info, &size, NULL, 0) != 0) return 0;
+    return (info.kp_proc.p_flag & P_TRACED) != 0;
+#else
+    char line[256];
+    int pid = 0;
+    FILE *f = fopen("/proc/self/status", "r");
+    if (!f) return 0;
+    while (fgets(line, sizeof line, f)) {
+        if (!strncmp(line, "TracerPid:", 10)) { pid = atoi(line + 10); break; }
+    }
+    fclose(f);
+    return pid != 0;
+#endif
+}
+
+int purple_checkpoint(purple_t *p, const char *name, const char *feature) {
+    purple_state r;
+    pj *lic;
+    int strict;
+    if (!p || !name || !*name) return 0;
+    r = purple_status(p);
+    if (!r.valid || (feature && !purple_has_feature(&r, feature))) return 0;
+    lic = pj_parse(r.license_json);
+    strict = purple_is_strict_checkpoint(p->product_id, p->app_version, pj_str(lic, "check_seed"), name);
+    pj_free(lic);
+    if (!strict) return 1;
+    if (!p->integrity_off && strstr(purple_integrity_report(), "\"signed\":false")) return 0;
+    if (p->anti_debug && purple_debugger_attached()) return 0;
+    return 1;
 }
 
 void purple_forget(purple_t *p) {

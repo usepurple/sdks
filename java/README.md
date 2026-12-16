@@ -118,6 +118,19 @@ void save() {
 }
 ```
 
+## Checkpoints and debuggers
+
+A checkpoint is a check like the one above that also moves with every release. Give each one its own name. Each
+version of the app picks about half of the names to also check that the app's signature is intact and, with
+`antiDebug(true)` on, that no debugger is attached. A crack made for one version misses the strict checks of the next, and
+Move the checkpoints now, on the product's Tamper checks page, changes the set without a release. `PurpleClient.debuggerAttached()` asks directly.
+
+```java
+PurpleClient purple = new PurpleClient(new PurpleOptions().productId("prod_...").publicKeys("YOUR_PUBLIC_KEY").appVersion("2.4.1").antiDebug(true));
+
+if (!purple.checkpoint("export", "export_pdf")) { showLicenseWindow(); return; }
+```
+
 ## Usage-based licenses
 
 A tier can give each key a number of units, such as exports, minutes or credits, per month, per year or in total. Before

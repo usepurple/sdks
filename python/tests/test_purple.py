@@ -153,6 +153,25 @@ class Vectors(unittest.TestCase):
         st.write(json.dumps(saved))
         self.assertFalse(p.verify())
 
+    def test_checkpoints(self):
+        c = V["checkpoints"]
+        for k in c["cases"]:
+            self.assertEqual(usepurple.is_strict_checkpoint(c["productId"], k["version"], k["seed"], k["name"]), k["strict"], k)
+        f = V["features"]
+        st = MemoryStore()
+        st.write(json.dumps({"v": 1, "license_key": "K", "instance_id": "inst-1", "payload": f["payload"], "signature": f["signature"], "latest_seen": None, "beta": False, "beta_allowed": None}))
+        clock = Clock(dt.datetime.fromisoformat("2026-12-01T13:00:00+00:00"))
+        p = Purple("prod_test", [f["public_key"]], "2.4.1", machine_id="abc-123", store=st, now=clock, vm_check=False, anti_debug=sys.gettrace() is None)
+        p._request = lambda method, url, body=None: None
+        self.assertTrue(p.checkpoint("save"))
+        self.assertTrue(p.checkpoint("render", f["has"][0]))
+        self.assertFalse(p.checkpoint("render", f["has_not"][0]))
+        self.assertFalse(p.checkpoint(""))
+        empty = Purple("prod_test", [f["public_key"]], "2.4.1", machine_id="abc-123", store=MemoryStore(), vm_check=False)
+        self.assertFalse(empty.checkpoint("save"))
+        if sys.gettrace() is None:
+            self.assertFalse(usepurple.debugger_attached())
+
     def test_code_file_in_report(self):
         import hashlib
         import tempfile
