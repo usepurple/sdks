@@ -51,6 +51,29 @@ if (client.HasFeature("export_pdf")) ShowExportButton();
 var codes = client.Features();
 ```
 
+For a premium feature, check at the moment it's used rather than once at launch, so skipping the launch check unlocks
+nothing. `CheckFeatureAsync` asks purple right then with a fresh one-time code that purple signs back into its reply, so an
+old reply played back doesn't count. It doesn't use up a launch. When purple can't be reached, the saved reply decides,
+just like `HasFeature`.
+
+```csharp
+if (await client.CheckFeatureAsync("export_pdf")) ExportPdf();
+```
+
+## Checks in many places
+
+A crack that patches one launch check unlocks an app that checks only once. Call `Verify()` from several places that
+matter (opening a document, saving, exporting), with a feature code where one applies. Each call checks the saved
+signed reply again from scratch, offline, so it's fast. When the saved reply is more than a day old, it also starts one
+quiet check with purple in the background (at most one an hour), without using up a launch.
+
+```csharp
+void Save()
+{
+    if (!client.Verify()) { ShowLicenseWindow(); return; }
+}
+```
+
 ## Usage-based licenses
 
 A tier can give each key a number of units, such as exports, minutes or credits, per month, per year or in total. Before the app does the work, it records the units with purple. purple counts them only while the key works and units are left, so do the work only when the result is ok. A negative amount gives units back. Recording needs the internet; the count from the last signed reply is there offline too.
@@ -76,6 +99,16 @@ if (b != null) label.Text = $"Part of {b.Name}";
 Each activation and check also says whether this app's code signature is intact and who signed it, so purple can spot
 patched copies. Set your Apple Team ID and Windows publisher on the product in purple, and choose what happens to a
 modified copy: record it, stop sending it protected content, or refuse it (reason `tampered`). On by default.
+
+The report also carries the SHA-256 of the app's code, so a copy that was changed and signed again is caught too. For a framework-dependent app that's the app's own .dll, found by itself; a single-file app's code is the executable, so nothing extra is needed. Set `CodeFile` to point at another file.
+Turn on "Only official builds" on the product in purple, then register each release after you sign it:
+
+```sh
+npx @usepurple/cli builds add 2.4.1 "path/to/YourApp.dll" --product prd_...
+```
+
+A copy whose code matches none of that version's official builds counts as modified. A version with no official builds
+listed is never flagged this way, so forgetting a release locks nobody out.
 
 Each activation and check also says whether the app is running in a virtual machine (VMware, VirtualBox, Parallels,
 Hyper-V, QEMU and others). In purple, a tier or a single key can allow any number of virtual machines, a set number,

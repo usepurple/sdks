@@ -50,9 +50,32 @@ while the license is valid and includes the code, offline too. Codes are matched
 buffer is too small.
 
 ```c
-if (purple_has_feature(p, "export_pdf")) show_export_button();
+purple_state s = purple_status(p);
+if (purple_has_feature(&s, "export_pdf")) show_export_button();
 char codes[1024];
-long n = purple_features(p, codes, sizeof codes);
+long n = purple_features(&s, codes, sizeof codes);
+```
+
+For a premium feature, check at the moment it's used rather than once at launch, so skipping the launch check unlocks
+nothing. `purple_check_feature` asks purple right then with a fresh one-time code that purple signs back into its reply, so an
+old reply played back doesn't count. It doesn't use up a launch. When purple can't be reached, the saved reply decides,
+just like `purple_has_feature`.
+
+```c
+if (purple_check_feature(p, "export_pdf")) export_pdf();
+```
+
+## Checks in many places
+
+A crack that patches one launch check unlocks an app that checks only once. Call `purple_verify` from several places that
+matter (opening a document, saving, exporting), with a feature code where one applies. Each call checks the saved
+signed reply again from scratch, offline, so it's fast, and never touches the network. Calling `purple_check` at launch,
+and from a timer in long sessions, keeps the saved reply fresh.
+
+```c
+void on_save(void) {
+    if (!purple_verify(p, NULL)) { show_license_window(NULL); return; }
+}
 ```
 
 ## Usage-based licenses
@@ -80,6 +103,16 @@ if (b.found) printf("Part of %s\n", b.name);
 Each activation and check also says whether this app's code signature is intact and who signed it, so purple can spot
 patched copies. Set your Apple Team ID and Windows publisher on the product in purple, and choose what happens to a
 modified copy: record it, stop sending it protected content, or refuse it (reason `tampered`). On by default.
+
+The report also carries the SHA-256 of the app's code, so a copy that was changed and signed again is caught too. It's a native binary, so the executable is the code and nothing extra is needed.
+Turn on "Only official builds" on the product in purple, then register each release after you sign it:
+
+```sh
+npx @usepurple/cli builds add 2.4.1 "path/to/your app" --product prd_...
+```
+
+A copy whose code matches none of that version's official builds counts as modified. A version with no official builds
+listed is never flagged this way, so forgetting a release locks nobody out.
 
 Each activation and check also says whether the app is running in a virtual machine (VMware, VirtualBox, Parallels,
 Hyper-V, QEMU and others). In purple, a tier or a single key can allow any number of virtual machines, a set number,

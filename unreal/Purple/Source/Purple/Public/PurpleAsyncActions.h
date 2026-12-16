@@ -58,11 +58,16 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "purple", meta = (BlueprintInternalUseOnly = "true", WorldContext = "WorldContextObject", DisplayName = "Deactivate License"))
 	static UPurpleDoneAction* DeactivateLicense(UObject* WorldContextObject);
 
+	UFUNCTION(BlueprintCallable, Category = "purple", meta = (BlueprintInternalUseOnly = "true", WorldContext = "WorldContextObject", DisplayName = "Check Feature", ToolTip = "Ask purple, at the moment a premium feature is used, whether this copy may use it. bOk is true only when purple signs back this request's own one-time code. Offline, the saved reply decides."))
+	static UPurpleDoneAction* CheckFeature(UObject* WorldContextObject, const FString& Code);
+
 	virtual void Activate() override;
 
 private:
 	TWeakObjectPtr<UObject> World;
 	bool bRelease = true;
+	bool bFeature = false;
+	FString Feature;
 };
 
 UCLASS(meta = (ToolTip = "The Blueprint node for Check For Updates."))

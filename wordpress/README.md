@@ -94,6 +94,8 @@ your buyers' sites won't have Licensing by purple and only your code can turn pa
 | `is_valid()` | Whether to turn on the paid features. Reads the saved reply, so it's fast on every page load. |
 | `state()` | `valid`, `reason`, `message`, `offline`, `license` (the signed payload) and `valid_until`. |
 | `has_feature( 'code' )` | Tier features you set in the dashboard. |
+| `check_feature( 'code' )` | Asks purple at the moment a premium feature is used, with a fresh one-time code that purple signs back, so an old reply played back doesn't count. When purple can't be reached, the saved reply decides. It calls purple, so use it on the action itself (an export, a sync), not on every page load. |
+| `verify( 'code' )` | Checks the saved signed reply again from scratch, and the feature when you pass one. Fast, so call it from several places that matter, not only once. |
 | `protected_value( 'name' )` | Protected content, sealed for this site. |
 | `bundle()` | For a bundle key, the bundle it came from: `id`, `name`, `tier_id` and `tier`. `null` for a key made for this plugin alone. |
 | `activate( $key )`, `check()`, `deactivate()`, `start_trial()` | The same as the buttons on the license page. |

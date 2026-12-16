@@ -240,6 +240,10 @@ public:
     /// Offline activation, step 2: the license file's text from the customer page. Checked, then saved if good.
     State import_license_file(const std::string &text) { return p_ ? detail::from(purple_import_license_file(p_.get(), text.c_str())) : broken(); }
 
+    bool check_feature(const std::string &code) { return p_ && purple_check_feature(p_.get(), code.c_str()) == 1; }
+    bool verify() { return p_ && purple_verify(p_.get(), nullptr) == 1; }
+    bool verify(const std::string &feature) { return p_ && purple_verify(p_.get(), feature.c_str()) == 1; }
+
     Usage usage() { if (!p_) return {}; purple_state s = purple_status(p_.get()); return detail::usage_from(purple_usage_of(&s)); }
     std::optional<Bundle> bundle() { if (!p_) return std::nullopt; purple_state s = purple_status(p_.get()); return detail::bundle_from(purple_bundle_of(&s)); }
     Usage record_usage(long amount = 1) { return p_ ? detail::usage_from(purple_record_usage(p_.get(), amount)) : Usage{}; }

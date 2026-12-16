@@ -474,12 +474,24 @@ def _format_time(ms: int) -> str:
 _INTEGRITY: Dict[str, str] = {}
 
 
-def integrity_report(exe: Optional[str] = None) -> Optional[str]:
+def _sha256_file(path: str) -> Optional[str]:
+    try:
+        h = hashlib.sha256()
+        with open(path, "rb") as f:
+            for chunk in iter(lambda: f.read(1 << 20), b""):
+                h.update(chunk)
+        return h.hexdigest()
+    except OSError:
+        return None
+
+
+def integrity_report(exe: Optional[str] = None, code_file: Optional[str] = None) -> Optional[str]:
     """Tamper checks: this app's own code signature as one short JSON string, worked out once per run.
     {"os","signed","signer","sha256"}; signed is None when it can't be told (Linux, or the system tool is missing)."""
     path = exe or (sys.executable if getattr(sys, "frozen", False) else os.path.abspath(sys.argv[0] or sys.executable))
-    if path in _INTEGRITY:
-        return _INTEGRITY[path]
+    memo = f"{path}\n{code_file or ''}"
+    if memo in _INTEGRITY:
+        return _INTEGRITY[memo]
     signed: Optional[bool] = None
     signer: Optional[str] = None
     digest: Optional[str] = None
@@ -504,17 +516,14 @@ def integrity_report(exe: Optional[str] = None) -> Optional[str]:
             signer = cn.group(1).strip('"').strip() if cn else None
     except (OSError, subprocess.SubprocessError):
         signed, signer = None, None
-    try:
-        h = hashlib.sha256()
-        with open(path, "rb") as f:
-            for chunk in iter(lambda: f.read(1 << 20), b""):
-                h.update(chunk)
-        digest = h.hexdigest()
-    except OSError:
-        pass
+    digest = _sha256_file(path)
+    code = _sha256_file(code_file) if code_file else None
     os_name = {"darwin": "darwin", "win32": "win32"}.get(sys.platform, "linux" if sys.platform.startswith("linux") else sys.platform)
-    out = json.dumps({"v": 1, "os": os_name, "signed": signed, "signer": signer, "sha256": digest})
-    _INTEGRITY[path] = out
+    report: Dict[str, Any] = {"v": 1, "os": os_name, "signed": signed, "signer": signer, "sha256": digest}
+    if code:
+        report["code"] = code
+    out = json.dumps(report)
+    _INTEGRITY[memo] = out
     return out
 
 
@@ -617,6 +626,7 @@ class Purple:
         now: Optional[Callable[[], _dt.datetime]] = None,
         managed_key: bool = True,
         integrity_check: bool = True,
+        code_file: Optional[str] = None,
         vm_check: bool = True,
         bundle_id: Optional[str] = None,
         vendor: Optional[str] = None,
@@ -664,6 +674,9 @@ class Purple:
         self._lock = threading.RLock()
         self._managed = managed_key
         self._integrity = integrity_check
+        self.code_file = code_file
+        self._refreshing = False
+        self._last_refresh = 0
         self._vm_check = vm_check
         self.bundle_id, self.vendor, self.app_name = bundle_id, vendor, app_name
         if proxy is False:
@@ -740,7 +753,7 @@ class Purple:
         if kind != "deactivate":
             body["device_secret"] = self._device_secret(s)
             if self._integrity:
-                rep = integrity_report()
+                rep = integrity_report(None, self.code_file)
                 if rep:
                     body["integrity"] = rep
             if self._vm_check:
@@ -869,12 +882,15 @@ class Purple:
 
     def activate(self, license_key: str) -> LicenseState:
         """Activate a key on this computer. Call it when the person enters their key."""
+        return self._activate(license_key)
+
+    def _activate(self, license_key: str, extra: Optional[Dict[str, Any]] = None) -> LicenseState:
         with self._lock:
             key = license_key.strip()
             s = self._load()
             prev = dict(s)
             s["license_key"] = key
-            r = self._call("activate", s)
+            r = self._call("activate", s, extra)
             if r is None:
                 return LicenseState(valid=False, reason=Reason.SERVER, message=_UNREACHABLE, offline=True, license_key=key)
             status, j = r
@@ -905,23 +921,26 @@ class Purple:
     def check(self) -> LicenseState:
         """Check the license: with purple when it can be reached, from the saved reply when it can't. Call it at
         launch, and for floating keys every license.heartbeat_seconds while the app runs."""
+        return self._check()
+
+    def _check(self, extra: Optional[Dict[str, Any]] = None) -> LicenseState:
         with self._lock:
             s = self._load()
             # Business deployment: a key IT set wins, and is activated silently the first time it's seen.
             managed = self.managed_key()
             if managed and managed != s.get("license_key"):
-                r = self.activate(managed)
+                r = self._activate(managed, extra)
                 # If IT's key doesn't work, the key the app already has carries on.
                 if r.valid or not s.get("license_key"):
                     return r
                 s = self._load()
             if not s.get("license_key") and s.get("trial"):
-                return self.start_trial()
+                return self._start_trial(extra)
             if not s.get("license_key"):
                 return self.status()
             if not s.get("instance_id"):
-                return self.activate(s["license_key"]) if s.get("floating") else self.status()
-            r = self._call("validate", s)
+                return self._activate(s["license_key"], extra) if s.get("floating") else self.status()
+            r = self._call("validate", s, extra)
             if r is None or r[0] >= 500:
                 return self.status()
             status, j = r
@@ -933,7 +952,7 @@ class Purple:
             gone = code == "instance_not_found" or (code is None and bool(message) and "instance" in message)
             # Floating: this copy's seat was freed (by the buyer, or after it stopped checking in). Take one again.
             if was_floating and status == 404 and gone:
-                return self.activate(s["license_key"])
+                return self._activate(s["license_key"], extra)
             if status == 404:
                 # The key or this computer's activation no longer exists (deleted, or deactivated from the dashboard).
                 s["payload"] = s["signature"] = None
@@ -958,14 +977,20 @@ class Purple:
     def start_trial(self) -> LicenseState:
         """Start the free trial on this computer, or pick up the one it already has. A trial belongs to the computer:
         asking again (after a reinstall, say) gives back the same trial and end date. Activating a key replaces it."""
+        return self._start_trial()
+
+    def _start_trial(self, extra: Optional[Dict[str, Any]] = None) -> LicenseState:
         with self._lock:
             s = self._load()
             if s.get("license_key"):
-                return self.check()
+                return self._check(extra)
             trial_body = {"product_id": self.product_id, "fingerprint": self.device_id(), "instance_name": self.device_name, "app_version": self.app_version}
             vm = vm_report() if self._vm_check else None
             if vm:
                 trial_body["vm"] = vm
+            for k in ("nonce", "feature"):
+                if extra and extra.get(k):
+                    trial_body[k] = extra[k]
             r = self._request("POST", f"{self.api_base}/v1/trials/start", trial_body)
             if r is None:
                 return self.status() if s.get("trial") else LicenseState(valid=False, reason=Reason.SERVER, message=_UNREACHABLE, offline=True)
@@ -983,6 +1008,43 @@ class Purple:
             if st.license is not None and st.license.trial:
                 self._save(t)
             return st
+
+    def check_feature(self, code: str) -> bool:
+        if not code:
+            return False
+        nonce = base64.urlsafe_b64encode(os.urandom(18)).decode().rstrip("=")
+        st = self._check({"feature": code, "nonce": nonce, "count_launch": "false"})
+        has = st.valid and st.license is not None and code in st.license.features
+        if st.offline:
+            return has
+        return has and st.license is not None and st.license.raw.get("nonce") == nonce
+
+    def verify(self, feature: Optional[str] = None) -> bool:
+        st = self.status()
+        self._refresh_if_stale(st)
+        if not st.valid:
+            return False
+        return feature in st.license.features if feature and st.license is not None else True
+
+    def _refresh_if_stale(self, st: LicenseState) -> None:
+        if self._refreshing or (not st.license_key and not (st.license is not None and st.license.trial)):
+            return
+        now = self._now_ms()
+        checked = _parse_time(st.license.raw.get("checked_at")) if st.license is not None else None
+        if now - (checked or 0) < _DAY_MS or now - self._last_refresh < _DAY_MS // 24:
+            return
+        self._refreshing = True
+        self._last_refresh = now
+
+        def run() -> None:
+            try:
+                self._check({"count_launch": "false"})
+            except Exception:
+                pass
+            finally:
+                self._refreshing = False
+
+        threading.Thread(target=run, name="purple-refresh", daemon=True).start()
 
     def offline_request(self) -> str:
         """Offline activation, step 1: this computer's activation request, as text to save to a file (for example

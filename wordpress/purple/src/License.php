@@ -192,6 +192,14 @@ final class License {
 		return $this->client()->has_feature( $code );
 	}
 
+	public function check_feature( $code ) {
+		return $this->client()->check_feature( $code );
+	}
+
+	public function verify( $feature = null ) {
+		return $this->client()->verify( $feature );
+	}
+
 	public function features() {
 		return $this->client()->features();
 	}

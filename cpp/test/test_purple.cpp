@@ -122,6 +122,8 @@ int main(int argc, char **argv) {
         CHECK(s.valid, "features reply valid: " + purple::reason_name(s.reason));
         CHECK((s.features == std::vector<std::string>{"export_pdf", "team_sync"}), "features listed");
         CHECK(s.has_feature("export_pdf") && !s.has_feature("sso"), "has_feature");
+        CHECK(c.verify() && c.verify("export_pdf") && !c.verify("sso"), "verify");
+        CHECK(c.check_feature("export_pdf") && !c.check_feature("sso"), "check_feature offline uses the saved reply");
         std::remove(store);
     }
 

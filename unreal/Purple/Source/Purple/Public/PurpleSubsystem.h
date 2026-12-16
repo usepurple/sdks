@@ -48,6 +48,11 @@ public:
 	UFUNCTION(BlueprintPure, Category = "purple")
 	static bool HasFeature(const FPurpleState& State, const FString& Code);
 
+	UFUNCTION(BlueprintCallable, Category = "purple", meta = (ToolTip = "Check the saved signed reply again, offline and instantly, and the feature too when Feature isn't empty. Call it from several places that matter, not only at launch."))
+	bool Verify(const FString& Feature = TEXT(""));
+
+	void CheckFeature(const FString& Code, FOnPurpleDone Done);
+
 	UFUNCTION(BlueprintPure, Category = "purple")
 	bool IsConfigured() const;
 

@@ -16,6 +16,10 @@ The `vm` vector lists what computers report about themselves (vendor, model and 
 under a hypervisor) with the virtual machine name every SDK has to give for each, or an empty string for a physical
 computer.
 
+The `nonce` vector holds a signed reply to a feature check (checkFeature). It carries the `nonce` the app sent, so SDKs
+can test that a reply with the right nonce counts and one with any other nonce, or none, doesn't. Signed by its own test
+key, checked at 2026-12-04, with the same two features as the `features` vector.
+
 ## Live tests
 
 Each SDK also has live tests that activate, check and deactivate real keys. They run when `PURPLE_FIXTURE` names a JSON

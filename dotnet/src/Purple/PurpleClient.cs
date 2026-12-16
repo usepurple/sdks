@@ -211,6 +211,7 @@ namespace UsePurple
         /// <summary>Tamper checks: send whether this app's code signature is intact, and who signed it, with each activation and check. Default true.</summary>
         public bool IntegrityCheck { get; set; } = true;
         public bool VmCheck { get; set; } = true;
+        public string? CodeFile { get; set; }
         /// <summary>Windows: IT sets the key at HKLM\SOFTWARE\Policies\&lt;Vendor&gt;\&lt;AppName&gt;, value LicenseKey.</summary>
         public string? Vendor { get; set; }
         public string? AppName { get; set; }
@@ -383,6 +384,35 @@ namespace UsePurple
         /// Tamper checks: this app's own code signature as one short JSON string, worked out once per run.
         /// {"os","signed","signer","sha256"}; signed is null when it can't be told (Linux, or the system tool is missing).
         /// </summary>
+        public static string? DefaultCodeFile()
+        {
+            try
+            {
+                var path = System.Reflection.Assembly.GetEntryAssembly()?.Location;
+                return string.IsNullOrEmpty(path) || !File.Exists(path) ? null : path;
+            }
+            catch { return null; }
+        }
+
+        static readonly Dictionary<string, string> codeMemo = new Dictionary<string, string>();
+
+        public static string? IntegrityReport(string? codeFile)
+        {
+            var b = IntegrityReport();
+            if (b == null || string.IsNullOrEmpty(codeFile)) return b;
+            string code = "";
+            lock (codeMemo)
+            {
+                if (codeMemo.TryGetValue(codeFile!, out var known)) code = known ?? "";
+                else
+                {
+                    try { using (var f = File.OpenRead(codeFile!)) using (var h = SHA256.Create()) code = BitConverter.ToString(h.ComputeHash(f)).Replace("-", "").ToLowerInvariant(); } catch { }
+                    codeMemo[codeFile!] = code;
+                }
+            }
+            return code.Length == 0 ? b : b.Substring(0, b.Length - 1) + ",\"code\":" + Json.Quote(code) + "}";
+        }
+
         public static string? IntegrityReport()
         {
             if (integrityDone) return integrityMemo;
@@ -483,6 +513,57 @@ namespace UsePurple
         {
             foreach (var f in Features()) if (f == code) return true;
             return false;
+        }
+
+        static bool HasCode(LicenseState st, string code)
+        {
+            if (!st.Valid || st.License == null) return false;
+            foreach (var f in st.License.Features) if (f == code) return true;
+            return false;
+        }
+
+        public async Task<bool> CheckFeatureAsync(string code, CancellationToken ct = default)
+        {
+            if (string.IsNullOrEmpty(code)) return false;
+            var b = new byte[18];
+            using (var rng = RandomNumberGenerator.Create()) rng.GetBytes(b);
+            var nonce = Convert.ToBase64String(b).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+            var extra = new Dictionary<string, string> { ["feature"] = code, ["nonce"] = nonce, ["count_launch"] = "false" };
+            var st = await CheckOnce(ct, extra).ConfigureAwait(false);
+            if (!HasCode(st, code)) return false;
+            return st.Offline || Json.Str(st.License!.Raw, "nonce") == nonce;
+        }
+
+        public bool Verify(string? feature = null)
+        {
+            var st = Status();
+            RefreshIfStale(st);
+            if (!st.Valid) return false;
+            return feature == null || HasCode(st, feature);
+        }
+
+        readonly object refreshGate = new object();
+        bool refreshing;
+        DateTimeOffset? lastRefresh;
+
+        void RefreshIfStale(LicenseState st)
+        {
+            if (st.LicenseKey == null && st.License?.Trial != true) return;
+            var t = now();
+            var c = st.License?.CheckedAt;
+            if (c != null && t - c.Value < TimeSpan.FromHours(24)) return;
+            lock (refreshGate)
+            {
+                if (refreshing || (lastRefresh != null && t - lastRefresh.Value < TimeSpan.FromHours(1))) return;
+                refreshing = true;
+                lastRefresh = t;
+            }
+            Task.Run(async () =>
+            {
+                try { await CheckOnce(CancellationToken.None, new Dictionary<string, string> { ["count_launch"] = "false" }).ConfigureAwait(false); }
+                catch { }
+                finally { lock (refreshGate) refreshing = false; }
+            });
         }
 
         public Usage Usage()
@@ -761,16 +842,21 @@ namespace UsePurple
         /// date. Check <c>License.Trial</c> and <c>License.ExpiresAt</c>. CheckAsync refreshes a saved trial; ActivateAsync with a
         /// key replaces it.
         /// </summary>
-        public async Task<LicenseState> StartTrialAsync(CancellationToken ct = default)
+        public Task<LicenseState> StartTrialAsync(CancellationToken ct = default) => StartTrialCore(ct, null);
+
+        async Task<LicenseState> StartTrialCore(CancellationToken ct, IDictionary<string, string>? extra)
         {
             var s = Load();
-            if (s.LicenseKey != null) return await CheckAsync(ct).ConfigureAwait(false);
+            if (s.LicenseKey != null) return extra != null ? await CheckOnce(ct, extra).ConfigureAwait(false) : await CheckAsync(ct).ConfigureAwait(false);
             var sb = new StringBuilder("{");
             sb.Append("\"product_id\":").Append(Json.Quote(o.ProductId));
             sb.Append(",\"fingerprint\":").Append(Json.Quote(DeviceId));
             sb.Append(",\"instance_name\":").Append(Json.Quote(o.DeviceName ?? Environment.MachineName));
             sb.Append(",\"app_version\":").Append(Json.Quote(o.AppVersion));
             if (o.VmCheck && VmReport() is string vm) sb.Append(",\"vm\":").Append(Json.Quote(vm));
+            if (extra != null)
+                foreach (var k in new[] { "nonce", "feature" })
+                    if (extra.TryGetValue(k, out var v)) sb.Append(',').Append(Json.Quote(k)).Append(':').Append(Json.Quote(v));
             sb.Append('}');
             var (status, j) = await PostJson("/v1/trials/start", sb.ToString(), ct).ConfigureAwait(false);
             var block = Json.Obj(j, "purple");
@@ -804,7 +890,7 @@ namespace UsePurple
             catch { return (0, null); }
         }
 
-        async Task<(int status, object? json)> Call(string kind, Saved s, CancellationToken ct, long amount = 0)
+        async Task<(int status, object? json)> Call(string kind, Saved s, CancellationToken ct, long amount = 0, IDictionary<string, string>? extra = null)
         {
             var sb = new StringBuilder("{");
             sb.Append("\"license_key\":").Append(Json.Quote(s.LicenseKey ?? ""));
@@ -818,9 +904,10 @@ namespace UsePurple
             }
             else sb.Append(",\"instance_id\":").Append(Json.Quote(s.InstanceId ?? ""));
             if (kind != "deactivate") sb.Append(",\"device_secret\":").Append(Json.Quote(DeviceSecret()));
-            if (kind != "deactivate" && o.IntegrityCheck && IntegrityReport() is string rep) sb.Append(",\"integrity\":").Append(Json.Quote(rep));
+            if (kind != "deactivate" && o.IntegrityCheck && IntegrityReport(o.CodeFile ?? DefaultCodeFile()) is string rep) sb.Append(",\"integrity\":").Append(Json.Quote(rep));
             if (kind != "deactivate" && o.VmCheck && VmReport() is string vm) sb.Append(",\"vm\":").Append(Json.Quote(vm));
             if (kind == "use") sb.Append(",\"amount\":").Append(Json.Quote(amount.ToString(CultureInfo.InvariantCulture)));
+            if (extra != null) foreach (var e in extra) sb.Append(',').Append(Json.Quote(e.Key)).Append(':').Append(Json.Quote(e.Value));
             sb.Append('}');
             try
             {
@@ -841,11 +928,11 @@ namespace UsePurple
         public async Task<LicenseState> ActivateAsync(string licenseKey, CancellationToken ct = default) =>
             AfterCheck(await ActivateOnce(licenseKey, ct).ConfigureAwait(false), false);
 
-        async Task<LicenseState> ActivateOnce(string licenseKey, CancellationToken ct)
+        async Task<LicenseState> ActivateOnce(string licenseKey, CancellationToken ct, IDictionary<string, string>? extra = null)
         {
             var prev = Load();
             var s = new Saved { LicenseKey = (licenseKey ?? "").Trim(), LatestSeen = prev.LatestSeen, Beta = prev.Beta, BetaAllowed = prev.BetaAllowed };
-            var (status, j) = await Call("activate", s, ct).ConfigureAwait(false);
+            var (status, j) = await Call("activate", s, ct, 0, extra).ConfigureAwait(false);
             if (status == 0) return No(s, LicenseReason.Server, true, Unreachable);
             var block = Json.Obj(j, "purple");
             var payload = Json.Str(block, "payload");
@@ -879,7 +966,7 @@ namespace UsePurple
         public async Task<LicenseState> CheckAsync(CancellationToken ct = default) =>
             AfterCheck(await CheckOnce(ct).ConfigureAwait(false), false);
 
-        async Task<LicenseState> CheckOnce(CancellationToken ct)
+        async Task<LicenseState> CheckOnce(CancellationToken ct, IDictionary<string, string>? extra = null)
         {
             var s = Load();
             // Business deployment: a key IT set wins, and is activated silently the first time it's seen. If it doesn't
@@ -887,14 +974,14 @@ namespace UsePurple
             var managed = ManagedKey();
             if (managed != null && managed != s.LicenseKey)
             {
-                var r = await ActivateOnce(managed, ct).ConfigureAwait(false);
+                var r = await ActivateOnce(managed, ct, extra).ConfigureAwait(false);
                 if (r.Valid || s.LicenseKey == null) return r;
                 s = Load();
             }
-            if (s.LicenseKey == null && s.Trial) return await StartTrialAsync(ct).ConfigureAwait(false);
-            if (s.LicenseKey != null && s.InstanceId == null && s.Floating) return await ActivateOnce(s.LicenseKey, ct).ConfigureAwait(false);
+            if (s.LicenseKey == null && s.Trial) return await StartTrialCore(ct, extra).ConfigureAwait(false);
+            if (s.LicenseKey != null && s.InstanceId == null && s.Floating) return await ActivateOnce(s.LicenseKey, ct, extra).ConfigureAwait(false);
             if (s.LicenseKey == null || s.InstanceId == null) return Status();
-            var (status, j) = await Call("validate", s, ct).ConfigureAwait(false);
+            var (status, j) = await Call("validate", s, ct, 0, extra).ConfigureAwait(false);
             if (status == 0 || status >= 500) return Status();
             var block = Json.Obj(j, "purple");
             var payload = Json.Str(block, "payload");
@@ -904,7 +991,7 @@ namespace UsePurple
             var wasFloating = s.Floating || (s.Payload != null && Decode(s.Payload)?.Floating == true);
             var code = Json.Str(j, "error_code");
             var instanceGone = code == "instance_not_found" || (code == null && msg != null && msg.Contains("instance"));
-            if (wasFloating && status == 404 && instanceGone) return await ActivateOnce(s.LicenseKey, ct).ConfigureAwait(false);
+            if (wasFloating && status == 404 && instanceGone) return await ActivateOnce(s.LicenseKey, ct, extra).ConfigureAwait(false);
             if (code == "no_seats") { var n = No(s, LicenseReason.NoSeats, false, msg, payload != null ? Decode(payload) : null); n.ErrorCode = code; return n; }
             lock (gate)
             {

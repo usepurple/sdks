@@ -235,6 +235,26 @@ bool UPurpleSubsystem::HasFeature(const FPurpleState& State, const FString& Code
 	return State.bValid && State.Features.Contains(Code);
 }
 
+bool UPurpleSubsystem::Verify(const FString& Feature)
+{
+	if (!Handle) return false;
+	const FTCHARToUTF8 U(*Feature);
+	const char* F = Feature.IsEmpty() ? nullptr : reinterpret_cast<const char*>(U.Get());
+	return Quick(*Handle, [F](purple_t* P) { return purple_verify(P, F) == 1; });
+}
+
+void UPurpleSubsystem::CheckFeature(const FString& Code, FOnPurpleDone Done)
+{
+	const FString C = Code;
+	RunDone([C](FPurpleHandle& H, FString& Message)
+	{
+		const FTCHARToUTF8 U(*C);
+		const bool bOk = purple_check_feature(H.P, reinterpret_cast<const char*>(U.Get())) == 1;
+		if (!bOk) Message = TEXT("This copy can't use that feature.");
+		return bOk;
+	}, MoveTemp(Done));
+}
+
 FString UPurpleSubsystem::DeviceId() const
 {
 	if (!Handle) return FString();

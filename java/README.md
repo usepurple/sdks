@@ -96,6 +96,28 @@ if (purple.hasFeature("export_pdf")) showExportButton();
 List<String> codes = purple.features();
 ```
 
+For a premium feature, check at the moment it's used rather than once at launch, so skipping the launch check unlocks
+nothing. `checkFeature` asks purple right then with a fresh one-time code that purple signs back into its reply, so an
+old reply played back doesn't count. It doesn't use up a launch. When purple can't be reached, the saved reply decides,
+just like `hasFeature`.
+
+```java
+if (purple.checkFeature("export_pdf")) exportPdf();
+```
+
+## Checks in many places
+
+A crack that patches one launch check unlocks an app that checks only once. Call `verify()` from several places that
+matter (opening a document, saving, exporting), with a feature code where one applies. Each call checks the saved
+signed reply again from scratch, offline, so it's fast. When the saved reply is more than a day old, it also starts one
+quiet check with purple in the background (at most one an hour), without using up a launch.
+
+```java
+void save() {
+    if (!purple.verify()) { showLicenseScreen(); return; }
+}
+```
+
 ## Usage-based licenses
 
 A tier can give each key a number of units, such as exports, minutes or credits, per month, per year or in total. Before
@@ -124,6 +146,16 @@ if (b != null) label.setText("Part of " + b.getName());
 Each activation and check also sends a hash of the running app, so purple can spot patched copies. Choose on the
 product in purple what happens to a modified copy: record it, stop sending it protected content, or refuse it (reason
 `tampered`). On by default; `.integrityCheck(false)` turns it off.
+
+The report also carries the SHA-256 of the app's code, so a copy that was changed and signed again is caught too. When the app runs with `java -jar`, that's the jar; otherwise pass yours with `.codeFile("/path/to/app.jar")`.
+Turn on "Only official builds" on the product in purple, then register each release after you sign it:
+
+```sh
+npx @usepurple/cli builds add 2.4.1 "path/to/app.jar" --product prd_...
+```
+
+A copy whose code matches none of that version's official builds counts as modified. A version with no official builds
+listed is never flagged this way, so forgetting a release locks nobody out.
 
 Each activation and check also says whether the app is running in a virtual machine (VMware, VirtualBox, Parallels,
 Hyper-V, QEMU and others). In purple, a tier or a single key can allow any number of virtual machines, a set number,

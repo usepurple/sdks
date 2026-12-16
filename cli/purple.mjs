@@ -11,6 +11,7 @@ Upload builds to purple and publish the release, from CI or your own computer.
 
 Usage:
   purple release <version> --product <id> [options]
+  purple builds add <version> <app> [<app>...] --product <id> [--os <system>] [--label <text>]
 
 Options:
   --product <id>        The product's ID, from its page in the dashboard.
@@ -25,6 +26,12 @@ Options:
   --rollout <percent>   With --publish: offer it to this share of devices first, 1 to 100.
   --api <address>       The API address. Defaults to ${DEFAULT_BASE}.
   --help, --version
+
+builds add registers signed builds as official, for the product's "Only official builds" tamper
+check. Give the finished app: a Mac .app bundle, a Windows .exe, an Electron app's folder or
+app.asar, or any file that holds your code. Run it after signing, since signing changes the bytes.
+  --os <system>         mac, windows, linux, android or any. Guessed from the app when left out.
+  --label <text>        A note shown with the build, like "Apple silicon".
 
 A spec is a path or address, then optional settings, separated by commas:
   dist/MyApp-2.4.1.dmg
@@ -42,7 +49,7 @@ and PURPLE_API_BASE.`;
 const truthy = (v) => /^(1|true|yes|on)$/i.test(String(v ?? "").trim());
 const lines = (v) => String(v ?? "").split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
 
-const KNOWN = ["product", "channel", "build", "notes", "notes-file", "file", "link", "rollout", "api", "publish", "replace", "help", "version"];
+const KNOWN = ["product", "channel", "build", "notes", "notes-file", "file", "link", "rollout", "api", "publish", "replace", "help", "version", "os", "label"];
 
 export function parseArgs(argv, env = {}) {
   const o = { files: [], links: [] };
@@ -70,12 +77,20 @@ export function parseArgs(argv, env = {}) {
       case "replace": o.replace = truthy(value); break;
       case "help": o.help = true; break;
       case "version": o.showVersion = true; break;
+      case "os": o.os = value; break;
+      case "label": o.label = value; break;
       default: throw new Error(`Unknown option --${name}. Run purple --help.`);
     }
   }
   o.command = rest[0];
-  o.version = rest[1] ?? env.PURPLE_VERSION;
-  if (rest.length > 2) throw new Error(`Unexpected ${rest.slice(2).join(" ")}. Put each file after --file.`);
+  if (o.command === "builds") {
+    o.sub = rest[1];
+    o.version = rest[2] ?? env.PURPLE_VERSION;
+    o.paths = rest.slice(3);
+  } else {
+    o.version = rest[1] ?? env.PURPLE_VERSION;
+    if (rest.length > 2) throw new Error(`Unexpected ${rest.slice(2).join(" ")}. Put each file after --file.`);
+  }
   o.product ??= env.PURPLE_PRODUCT;
   o.channel ??= env.PURPLE_CHANNEL || "stable";
   o.build ??= env.PURPLE_BUILD || undefined;
@@ -297,10 +312,59 @@ export async function release(o, { log = console.log, fetchImpl } = {}) {
   return rel;
 }
 
+const exists = (p) => stat(p).then((i) => i, () => null);
+
+export async function codeFile(target) {
+  const info = await exists(target);
+  if (!info) throw new Error(`${target} doesn't exist.`);
+  if (info.isFile()) {
+    const n = target.toLowerCase();
+    return { file: target, os: n.endsWith(".exe") || n.endsWith(".dll") ? "windows" : n.endsWith(".apk") || n.endsWith(".aab") ? "android" : "any" };
+  }
+  if (target.replace(/\/+$/, "").toLowerCase().endsWith(".app")) {
+    const asar = path.join(target, "Contents", "Resources", "app.asar");
+    if (await exists(asar)) return { file: asar, os: "mac" };
+    const plist = await readFile(path.join(target, "Contents", "Info.plist"), "utf8").catch(() => "");
+    const named = /<key>CFBundleExecutable<\/key>\s*<string>([^<]+)<\/string>/.exec(plist)?.[1];
+    const macos = path.join(target, "Contents", "MacOS");
+    if (named && (await exists(path.join(macos, named)))?.isFile()) return { file: path.join(macos, named), os: "mac" };
+    const base = path.basename(target.replace(/\/+$/, ""), ".app");
+    if ((await exists(path.join(macos, base)))?.isFile()) return { file: path.join(macos, base), os: "mac" };
+    const files = [];
+    for (const n of await readdir(macos).catch(() => [])) if ((await exists(path.join(macos, n)))?.isFile()) files.push(n);
+    if (files.length === 1) return { file: path.join(macos, files[0]), os: "mac" };
+    throw new Error(`Can't tell which file in ${target} is the app's executable. Give its path inside Contents/MacOS instead.`);
+  }
+  const asar = path.join(target, "resources", "app.asar");
+  if (await exists(asar)) return { file: asar, os: "any" };
+  throw new Error(`${target} is a folder. Give the app's executable, its .app bundle, or an Electron app's folder with resources/app.asar.`);
+}
+
+export async function addBuilds(o, { log = console.log, fetchImpl } = {}) {
+  if (o.sub !== "add") throw new Error("Use purple builds add <version> <app>. Run purple --help.");
+  if (!o.apiKey) throw new Error("Set PURPLE_API_KEY to an API key. Make one in purple: open Developers and press Create API key.");
+  if (!o.product) throw new Error("Say which product with --product (its ID is on the product's page).");
+  if (!o.version) throw new Error("Give the version, like: purple builds add 2.4.1 \"dist/My App.app\" --product prd_...");
+  if (!o.paths?.length) throw new Error("Give the app to register after the version.");
+  if (o.os && !["mac", "windows", "linux", "android", "any"].includes(o.os)) throw new Error("The system is mac, windows, linux, android or any.");
+  const builds = [];
+  for (const target of o.paths) {
+    const found = await codeFile(target);
+    const sha256 = await sha256File(found.file);
+    builds.push({ app_version: o.version, os: o.os || found.os, sha256, ...(o.label ? { label: o.label } : {}) });
+    log(`${path.basename(found.file)}: ${sha256}`);
+  }
+  const api = new Api(o.api, o.apiKey, fetchImpl);
+  const done = await api.call("POST", `/products/${encodeURIComponent(o.product)}/builds`, { builds });
+  log(`Registered ${builds.length} official ${builds.length === 1 ? "build" : "builds"} for ${o.version}.${done.checksum === false ? " Turn on Only official builds on the product to check copies against them." : ""}`);
+  return done;
+}
+
 export async function main(argv, env = process.env) {
   const o = parseArgs(argv, env);
   if (o.showVersion) { console.log(VERSION); return 0; }
   if (o.help || !o.command) { console.log(HELP); return o.help ? 0 : 1; }
+  if (o.command === "builds") { await addBuilds(o); return 0; }
   if (o.command !== "release") throw new Error(`Unknown command "${o.command}". Run purple --help.`);
   const rel = await release(o);
   if (env.GITHUB_OUTPUT) await appendFile(env.GITHUB_OUTPUT, `release-id=${rel.id}\nstatus=${rel.status}\n`);

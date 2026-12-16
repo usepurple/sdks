@@ -6,8 +6,17 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#ifndef _WIN32
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <signal.h>
+#include <sys/socket.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
 
 void purple_test_set_now(purple_t *p, long long unix_seconds);
+void purple_test_set_nonce(purple_t *p, const char *nonce);
 
 static int failures = 0, checks = 0;
 #define CHECK(cond, ...) do { checks++; if (!(cond)) { failures++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
@@ -614,6 +623,101 @@ static void self_check(const char *dir) {
     pj_free(v); free(text);
 }
 
+#ifndef _WIN32
+static pid_t serve(int *port, int status, const char *reply, const char *log) {
+    struct sockaddr_in a;
+    socklen_t n = sizeof a;
+    int one = 1, fd = socket(AF_INET, SOCK_STREAM, 0);
+    pid_t pid;
+    memset(&a, 0, sizeof a);
+    a.sin_family = AF_INET; a.sin_addr.s_addr = htonl(INADDR_LOOPBACK); a.sin_port = 0;
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+    if (bind(fd, (struct sockaddr *)&a, sizeof a) || listen(fd, 8) || getsockname(fd, (struct sockaddr *)&a, &n)) { close(fd); return -1; }
+    *port = ntohs(a.sin_port);
+    pid = fork();
+    if (pid) { close(fd); return pid; }
+    for (;;) {
+        char buf[65536], head[256];
+        size_t got = 0;
+        long want = -1;
+        int c = accept(fd, NULL, NULL);
+        FILE *f;
+        if (c < 0) _exit(0);
+        for (;;) {
+            ssize_t r = recv(c, buf + got, sizeof buf - 1 - got, 0);
+            char *end, *cl;
+            if (r <= 0) break;
+            got += (size_t)r; buf[got] = 0;
+            end = strstr(buf, "\r\n\r\n");
+            if (end && want < 0) { cl = strstr(buf, "Content-Length:"); if (!cl) cl = strstr(buf, "content-length:"); want = (long)(end + 4 - buf) + (cl ? atol(cl + 15) : 0); }
+            if (want >= 0 && (long)got >= want) break;
+        }
+        f = fopen(log, "ab");
+        if (f) { char *body = strstr(buf, "\r\n\r\n"); fputs(body ? body + 4 : "", f); fputs("\n", f); fclose(f); }
+        snprintf(head, sizeof head, "HTTP/1.1 %d X\r\nContent-Type: application/json\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n", status, strlen(reply));
+        send(c, head, strlen(head), 0);
+        send(c, reply, strlen(reply), 0);
+        close(c);
+    }
+}
+
+static void stop(pid_t pid) { if (pid > 0) { kill(pid, SIGTERM); waitpid(pid, NULL, 0); } }
+
+static void nonce_vector(const char *dir) {
+    const char *store = "/tmp/purple-c-test-nonce.json", *log = "/tmp/purple-c-test-nonce.log";
+    char path[1024], err[200], api[64], reply[4096], *text, *seen;
+    const char *keys[2];
+    pp_buf b = {0};
+    purple_config cfg;
+    pj *v;
+    const pj *n, *f;
+    int port = 0, round;
+    pid_t pid;
+    snprintf(path, sizeof path, "%s/vectors.json", dir);
+    text = slurp(path);
+    v = pj_parse(text);
+    n = v ? pj_get(v, "nonce") : NULL;
+    f = v ? pj_get(v, "features") : NULL;
+    CHECK(n != NULL, "vectors.json has the nonce vector");
+    if (!n || !f) { pj_free(v); free(text); return; }
+    keys[0] = pj_str(n, "public_key"); keys[1] = pj_str(f, "public_key");
+    CHECK(purple_verify_signature(pj_str(n, "payload"), pj_str(n, "signature"), keys, 1), "nonce vector signature");
+    snprintf(reply, sizeof reply, "{\"valid\":true,\"purple\":{\"payload\":\"%s\",\"signature\":\"%s\"}}", pj_str(n, "payload"), pj_str(n, "signature"));
+    pp_buf_adds(&b, "{\"v\":1,\"license_key\":\"K\",\"instance_id\":\"inst-1\",\"payload\":"); pp_buf_json_string(&b, pj_str(f, "payload"));
+    pp_buf_adds(&b, ",\"signature\":"); pp_buf_json_string(&b, pj_str(f, "signature")); pp_buf_adds(&b, ",\"latest_seen\":null,\"beta\":false,\"beta_allowed\":null}");
+    for (round = 0; round < 4; round++) {
+        purple_t *p;
+        int has, missing;
+        remove(log);
+        pid = round == 3 ? 0 : serve(&port, round == 2 ? 404 : 200, round == 2 ? "{\"valid\":false,\"error\":\"Key not found.\",\"error_code\":\"not_found\"}" : reply, log);
+        snprintf(api, sizeof api, "http://127.0.0.1:%d", round == 3 ? 9 : port);
+        memset(&cfg, 0, sizeof cfg);
+        cfg.product_id = "prod_test"; cfg.public_keys = keys; cfg.public_key_count = 2; cfg.app_version = "1.0.0";
+        cfg.store_path = store; cfg.machine_id = "abc-123"; cfg.api_base = api; cfg.proxy = "none";
+        cfg.integrity_check_off = 1; cfg.vm_check_off = 1; cfg.managed_key_off = 1;
+        put(store, b.s);
+        p = purple_new(&cfg, err, sizeof err);
+        purple_test_set_now(p, pp_parse_time("2026-12-05T00:00:00Z"));
+        purple_test_set_nonce(p, round == 1 ? pj_str(n, "other_nonce") : round == 0 ? pj_str(n, "nonce") : "");
+        has = purple_check_feature(p, pj_str(n, "feature"));
+        missing = purple_check_feature(p, pj_str(n, "missing_feature"));
+        CHECK(has == (round == 0 || round == 3) && !missing, "check_feature round %d gave %d and %d", round, has, missing);
+        if (round == 0) {
+            seen = slurp(log);
+            CHECK(seen && strstr(seen, "\"feature\":\"export_pdf\"") && strstr(seen, "\"nonce\":\"Fk3qW9xZr2LmT7pVb8Ns4A\"") && strstr(seen, "\"count_launch\":\"false\""), "check_feature sends the feature and nonce");
+            free(seen);
+        }
+        CHECK(purple_verify(p, NULL) == (round != 2) && purple_verify(p, "export_pdf") == (round != 2) && !purple_verify(p, "sso"), "verify round %d", round);
+        purple_free(p);
+        stop(pid);
+    }
+    pp_buf_free(&b);
+    remove(store); remove(log);
+    pj_free(v);
+    free(text);
+}
+#endif
+
 int main(int argc, char **argv) {
     const char *dir = argc > 1 ? argv[1] : "../testdata";
     const char *fixture = getenv("PURPLE_FIXTURE");
@@ -622,6 +726,9 @@ int main(int argc, char **argv) {
     protected_vector(dir);
     large_vector(dir);
     features_vector(dir);
+#ifndef _WIN32
+    nonce_vector(dir);
+#endif
     usage_vector(dir);
     bundle_vector(dir);
     vm_vector(dir);

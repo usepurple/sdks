@@ -89,6 +89,16 @@ UPurpleDoneAction* UPurpleDoneAction::DeactivateLicense(UObject* WorldContextObj
 	return A;
 }
 
+UPurpleDoneAction* UPurpleDoneAction::CheckFeature(UObject* WorldContextObject, const FString& Code)
+{
+	UPurpleDoneAction* A = NewObject<UPurpleDoneAction>();
+	A->RegisterWithGameInstance(WorldContextObject);
+	A->World = WorldContextObject;
+	A->bFeature = true;
+	A->Feature = Code;
+	return A;
+}
+
 void UPurpleDoneAction::Activate()
 {
 	UPurpleSubsystem* Purple = SubsystemFor(World.Get());
@@ -104,7 +114,8 @@ void UPurpleDoneAction::Activate()
 		Then.Execute(false, TEXT("purple isn't available here: there's no game instance."));
 		return;
 	}
-	if (bRelease) Purple->Release(MoveTemp(Then));
+	if (bFeature) Purple->CheckFeature(Feature, MoveTemp(Then));
+	else if (bRelease) Purple->Release(MoveTemp(Then));
 	else Purple->Deactivate(MoveTemp(Then));
 }
 

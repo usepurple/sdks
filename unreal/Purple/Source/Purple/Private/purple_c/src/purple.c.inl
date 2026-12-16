@@ -47,6 +47,9 @@ struct purple_handle {
     long timeout;
     char device[65];
     long long now_override;   /* tests only (purple_test_set_now) */
+    const char *feature, *nonce;
+    int quiet;
+    char test_nonce[32];
 };
 
 typedef struct {
@@ -63,6 +66,7 @@ static long long now_s(purple_t *p) { return p->now_override ? p->now_override :
 
 /* Tests can pin the clock (not in the public header). */
 void purple_test_set_now(purple_t *p, long long unix_seconds) { p->now_override = unix_seconds; }
+void purple_test_set_nonce(purple_t *p, const char *nonce) { copy(p->test_nonce, sizeof p->test_nonce, nonce); }
 
 const char *purple_reason_name(purple_reason r) {
     static const char *names[] = {"ok", "no_license", "not_activated", "expired", "disabled", "wrong_product", "wrong_device",
@@ -1166,6 +1170,11 @@ static long call_with(purple_t *p, const char *kind, const saved_t *s, long amou
         if (!p->vm_off && purple_vm_report()) { pp_buf_adds(&body, ",\"vm\":"); pp_buf_json_string(&body, purple_vm_report()); }
     }
     if (amount) { char a[32]; snprintf(a, sizeof a, "%ld", amount); pp_buf_adds(&body, ",\"amount\":"); pp_buf_json_string(&body, a); }
+    if (strcmp(kind, "use") && strcmp(kind, "deactivate")) {
+        if (p->feature) { pp_buf_adds(&body, ",\"feature\":"); pp_buf_json_string(&body, p->feature); }
+        if (p->nonce) { pp_buf_adds(&body, ",\"nonce\":"); pp_buf_json_string(&body, p->nonce); }
+        if (p->quiet) pp_buf_adds(&body, ",\"count_launch\":\"false\"");
+    }
     pp_buf_adds(&body, "}");
     snprintf(url, sizeof url, "%s/v1/licenses/%s", p->api_base, kind);
     status = http(p, "POST", url, body.s, &out);
@@ -1466,6 +1475,8 @@ static purple_state start_trial_inner(purple_t *p) {
     pp_buf_adds(&body, ",\"instance_name\":"); pp_buf_json_string(&body, p->device_name);
     pp_buf_adds(&body, ",\"app_version\":"); pp_buf_json_string(&body, p->app_version);
     if (!p->vm_off && purple_vm_report()) { pp_buf_adds(&body, ",\"vm\":"); pp_buf_json_string(&body, purple_vm_report()); }
+    if (p->feature) { pp_buf_adds(&body, ",\"feature\":"); pp_buf_json_string(&body, p->feature); }
+    if (p->nonce) { pp_buf_adds(&body, ",\"nonce\":"); pp_buf_json_string(&body, p->nonce); }
     pp_buf_adds(&body, "}");
     snprintf(url, sizeof url, "%s/v1/trials/start", p->api_base);
     status = http(p, "POST", url, body.s, &out);
@@ -1495,6 +1506,36 @@ static purple_state start_trial_inner(purple_t *p) {
 purple_state purple_start_trial(purple_t *p) {
     if (self_check_fails(p)) return tampered(p);
     return start_trial_inner(p);
+}
+
+int purple_check_feature(purple_t *p, const char *code) {
+    uint8_t raw[18];
+    char nonce[32];
+    purple_state r;
+    pj *lic;
+    const char *echoed;
+    int ok;
+    if (!p || !code || !*code || !random_bytes(raw, sizeof raw)) return 0;
+    b64url_encode(raw, sizeof raw, nonce);
+    if (p->test_nonce[0]) memcpy(nonce, p->test_nonce, sizeof nonce);
+    p->feature = code; p->nonce = nonce; p->quiet = 1;
+    r = purple_check(p);
+    p->feature = p->nonce = NULL; p->quiet = 0;
+    if (!purple_has_feature(&r, code)) return 0;
+    if (r.offline) return 1;
+    lic = pj_parse(r.license_json);
+    echoed = pj_str(lic, "nonce");
+    ok = echoed && !strcmp(echoed, nonce);
+    pj_free(lic);
+    return ok;
+}
+
+int purple_verify(purple_t *p, const char *feature) {
+    purple_state r;
+    if (!p) return 0;
+    r = purple_status(p);
+    if (!r.valid) return 0;
+    return !feature || purple_has_feature(&r, feature);
 }
 
 void purple_forget(purple_t *p) {

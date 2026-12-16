@@ -1,4 +1,5 @@
 import XCTest
+import CryptoKit
 @testable import Purple
 
 /// Run with `swift test`. The shared vectors always run; set PURPLE_FIXTURE to a fixture file (made against a local
@@ -107,6 +108,76 @@ final class PurpleTests: XCTestCase {
         for c in cases {
             XCTAssertEqual(Purple.compareVersions(c["a"] as! String, c["b"] as! String), c["result"] as! Int, "\(c)")
         }
+    }
+
+    func testCheckFeatureNeedsItsNonce() async throws {
+        let n = v["nonce"] as! [String: Any]
+        let key = Curve25519.Signing.PrivateKey()
+        FakeLicense.key = key
+        FakeLicense.license = n["license"] as! [String: Any]
+        let store = MemoryStore()
+        let saved: [String: Any] = ["v": 1, "license_key": "K", "instance_id": "inst-1", "payload": n["payload"] as! String, "signature": n["signature"] as! String,
+                                    "latest_seen": NSNull(), "beta": false, "beta_allowed": NSNull()]
+        store.write(try JSONSerialization.data(withJSONObject: saved))
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [FakeLicense.self]
+        let keys = [key.publicKey.rawRepresentation.base64EncodedString(), n["public_key"] as! String]
+        let p = try Purple(productId: "prod_test", publicKeys: keys, appVersion: "1.0.0", apiBase: URL(string: "https://api.example.test")!,
+                           store: store, session: URLSession(configuration: config), now: { Purple.date("2026-12-05T00:00:00Z")! }, machineId: "abc-123",
+                           integrityCheck: false, vmCheck: false)
+        FakeLicense.mode = "echo"
+        let ok = await p.checkFeature(n["feature"] as! String)
+        XCTAssertTrue(ok)
+        let body = FakeLicense.lastBody
+        XCTAssertEqual(body["feature"] as? String, n["feature"] as? String)
+        XCTAssertEqual(body["count_launch"] as? String, "false")
+        XCTAssertEqual((body["nonce"] as? String)?.count, 24)
+        let missing = await p.checkFeature(n["missing_feature"] as! String)
+        XCTAssertFalse(missing)
+        FakeLicense.mode = "replay"
+        let replayed = await p.checkFeature(n["feature"] as! String)
+        XCTAssertFalse(replayed)
+        FakeLicense.mode = "gone"
+        let gone = await p.checkFeature(n["feature"] as! String)
+        XCTAssertFalse(gone)
+    }
+
+    func testCheckFeatureOfflineAndVerify() async throws {
+        let n = v["nonce"] as! [String: Any]
+        let store = MemoryStore()
+        let saved: [String: Any] = ["v": 1, "license_key": "K", "instance_id": "inst-1", "payload": n["payload"] as! String, "signature": n["signature"] as! String,
+                                    "latest_seen": NSNull(), "beta": false, "beta_allowed": NSNull()]
+        store.write(try JSONSerialization.data(withJSONObject: saved))
+        let p = try Purple(productId: "prod_test", publicKeys: [n["public_key"] as! String], appVersion: "1.0.0", apiBase: URL(string: "http://127.0.0.1:9")!,
+                           store: store, now: { Purple.date("2026-12-05T00:00:00Z")! }, machineId: "abc-123")
+        let offline = await p.checkFeature(n["feature"] as! String)
+        XCTAssertTrue(offline)
+        XCTAssertTrue(p.verify())
+        XCTAssertTrue(p.verify(n["feature"] as? String))
+        XCTAssertFalse(p.verify(n["missing_feature"] as? String))
+    }
+
+    func testVerifyRefreshesQuietlyWhenStale() async throws {
+        let n = v["nonce"] as! [String: Any]
+        let key = Curve25519.Signing.PrivateKey()
+        FakeLicense.key = key
+        FakeLicense.license = n["license"] as! [String: Any]
+        FakeLicense.mode = "echo"
+        FakeLicense.lastBody = [:]
+        let store = MemoryStore()
+        let saved: [String: Any] = ["v": 1, "license_key": "K", "instance_id": "inst-1", "payload": n["payload"] as! String, "signature": n["signature"] as! String,
+                                    "latest_seen": NSNull(), "beta": false, "beta_allowed": NSNull()]
+        store.write(try JSONSerialization.data(withJSONObject: saved))
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [FakeLicense.self]
+        let keys = [key.publicKey.rawRepresentation.base64EncodedString(), n["public_key"] as! String]
+        let p = try Purple(productId: "prod_test", publicKeys: keys, appVersion: "1.0.0", apiBase: URL(string: "https://api.example.test")!,
+                           store: store, session: URLSession(configuration: config), now: { Purple.date("2026-12-06T00:00:00Z")! }, machineId: "abc-123",
+                           integrityCheck: false, vmCheck: false)
+        XCTAssertTrue(p.verify(n["feature"] as? String))
+        for _ in 0..<50 where FakeLicense.lastBody.isEmpty { try await Task.sleep(nanoseconds: 100_000_000) }
+        XCTAssertEqual(FakeLicense.lastBody["count_launch"] as? String, "false")
+        XCTAssertNil(FakeLicense.lastBody["nonce"])
     }
 
     func testInstalledVersionIsNeverOffered() async throws {
@@ -298,6 +369,47 @@ final class FakeUpdates: URLProtocol {
         let res = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!
         client?.urlProtocol(self, didReceive: res, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: data)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}
+
+final class FakeLicense: URLProtocol {
+    static var key = Curve25519.Signing.PrivateKey()
+    static var license: [String: Any] = [:]
+    static var mode = "echo"
+    static var lastBody: [String: Any] = [:]
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    static func b64url(_ d: Data) -> String {
+        d.base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+    }
+    override func startLoading() {
+        var data = request.httpBody ?? Data()
+        if data.isEmpty, let stream = request.httpBodyStream {
+            stream.open()
+            var buf = [UInt8](repeating: 0, count: 4096)
+            while stream.hasBytesAvailable { let k = stream.read(&buf, maxLength: buf.count); if k <= 0 { break }; data.append(buf, count: k) }
+            stream.close()
+        }
+        let body = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+        FakeLicense.lastBody = body
+        var status = 200
+        var reply: [String: Any]
+        if FakeLicense.mode == "gone" {
+            status = 404
+            reply = ["valid": false, "error": "License not found.", "error_code": "license_not_found"]
+        } else {
+            var lic = FakeLicense.license
+            if FakeLicense.mode == "echo" { lic["nonce"] = body["nonce"] ?? NSNull() }
+            let payload = FakeLicense.b64url(try! JSONSerialization.data(withJSONObject: lic))
+            let signature = FakeLicense.b64url(try! FakeLicense.key.signature(for: Data(payload.utf8)))
+            reply = ["valid": true, "purple": ["payload": payload, "signature": signature]]
+        }
+        let out = try! JSONSerialization.data(withJSONObject: reply)
+        let res = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!
+        client?.urlProtocol(self, didReceive: res, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: out)
         client?.urlProtocolDidFinishLoading(self)
     }
     override func stopLoading() {}

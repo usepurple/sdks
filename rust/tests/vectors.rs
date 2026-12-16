@@ -226,3 +226,111 @@ fn payload_with_null_fields_decodes() {
     assert_eq!(decoded.activation_usage, 0);
     assert!(!decoded.registered);
 }
+
+fn serve(reply: impl Fn(&Value) -> (u16, String) + Send + 'static) -> (String, Arc<Mutex<Vec<Value>>>) {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = seen.clone();
+    std::thread::spawn(move || {
+        for conn in listener.incoming() {
+            let Ok(mut conn) = conn else { continue };
+            let mut reader = BufReader::new(conn.try_clone().unwrap());
+            let mut line = String::new();
+            let _ = reader.read_line(&mut line);
+            let path = line.split_whitespace().nth(1).unwrap_or("").to_string();
+            let mut length = 0usize;
+            loop {
+                let mut h = String::new();
+                if reader.read_line(&mut h).unwrap_or(0) == 0 || h == "\r\n" { break; }
+                if let Some(v) = h.to_ascii_lowercase().strip_prefix("content-length:") { length = v.trim().parse().unwrap_or(0); }
+            }
+            let mut body = vec![0u8; length];
+            let _ = reader.read_exact(&mut body);
+            let mut json: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+            json["path"] = Value::String(path);
+            let (status, text) = reply(&json);
+            log.lock().unwrap().push(json);
+            let _ = write!(conn, "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}", text.len());
+        }
+    });
+    (base, seen)
+}
+
+#[test]
+fn check_feature_needs_its_nonce() {
+    use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+    use base64::Engine;
+    use ed25519_dalek::{Signer, SigningKey};
+    let v = vectors();
+    let n = v["nonce"].clone();
+    let f = v["features"].clone();
+    assert!(verify_signature(n["payload"].as_str().unwrap(), n["signature"].as_str().unwrap(), &[n["public_key"].as_str().unwrap()]));
+    let signer = SigningKey::from_bytes(&[7u8; 32]);
+    let keys = vec![n["public_key"].as_str().unwrap().to_string(), f["public_key"].as_str().unwrap().to_string(), STANDARD.encode(signer.verifying_key().to_bytes())];
+    let saved = serde_json::json!({ "v": 1, "license_key": "K", "instance_id": "inst-1", "payload": f["payload"], "signature": f["signature"], "latest_seen": null, "beta": false, "beta_allowed": null }).to_string();
+    let mk = |base: &str| {
+        let store = MemoryStore::new();
+        store.write(&saved);
+        Purple::new(Config::new("prod_test", keys.clone(), "1.0.0").api_base(base).machine_id("abc-123").store(store).integrity_check(false).vm_check(false).clock(|| at("2026-12-05"))).unwrap()
+    };
+    let license = n["license"].clone();
+    let (base, seen) = serve(move |b| {
+        let mut lic = license.clone();
+        lic["nonce"] = b["nonce"].clone();
+        let payload = URL_SAFE_NO_PAD.encode(lic.to_string());
+        let sig = URL_SAFE_NO_PAD.encode(signer.sign(payload.as_bytes()).to_bytes());
+        (200, serde_json::json!({ "valid": true, "purple": { "payload": payload, "signature": sig } }).to_string())
+    });
+    let p = mk(&base);
+    assert!(p.check_feature(n["feature"].as_str().unwrap()));
+    assert!(!p.check_feature(n["missing_feature"].as_str().unwrap()));
+    {
+        let s = seen.lock().unwrap();
+        assert_eq!(s[0]["path"], "/v1/licenses/validate");
+        assert_eq!(s[0]["feature"], n["feature"]);
+        assert_eq!(s[0]["count_launch"], "false");
+        assert_ne!(s[0]["nonce"], s[1]["nonce"]);
+    }
+    let old = serde_json::json!({ "valid": true, "purple": { "payload": n["payload"], "signature": n["signature"] } }).to_string();
+    let (base, _) = serve(move |_| (200, old.clone()));
+    assert!(!mk(&base).check_feature(n["feature"].as_str().unwrap()), "a reply with another nonce never counts");
+    let (base, _) = serve(|_| (404, r#"{"valid":false,"error":"Key not found.","error_code":"not_found"}"#.to_string()));
+    assert!(!mk(&base).check_feature(n["feature"].as_str().unwrap()));
+    let offline = mk("http://127.0.0.1:9");
+    assert!(offline.check_feature(n["feature"].as_str().unwrap()), "offline, the saved reply decides");
+    assert!(!offline.check_feature(n["missing_feature"].as_str().unwrap()));
+}
+
+#[test]
+fn verify_rechecks_and_refreshes_quietly() {
+    let v = vectors();
+    let f = v["features"].clone();
+    let store = Arc::new(MemoryStore::new());
+    store.write(&serde_json::json!({ "v": 1, "license_key": "K", "instance_id": "inst-1", "payload": f["payload"], "signature": f["signature"], "latest_seen": null, "beta": false, "beta_allowed": null }).to_string());
+    let (base, seen) = serve(|_| (503, "{}".to_string()));
+    let now = Arc::new(Mutex::new(at("2026-12-01") + Duration::from_secs(13 * 3600)));
+    let clock = now.clone();
+    let p = Purple::new(Config::new("prod_test", [f["public_key"].as_str().unwrap().to_string()], "1.0.0").api_base(&base).machine_id("abc-123").store(Shared(store.clone())).integrity_check(false).vm_check(false).clock(move || *clock.lock().unwrap())).unwrap();
+    assert!(p.verify(None));
+    assert!(p.verify(Some(f["has"][0].as_str().unwrap())));
+    assert!(!p.verify(Some(f["has_not"][0].as_str().unwrap())));
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(seen.lock().unwrap().len(), 0);
+    *now.lock().unwrap() = at("2026-12-05");
+    assert!(p.verify(None));
+    for _ in 0..100 {
+        if !seen.lock().unwrap().is_empty() { break; }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    std::thread::sleep(Duration::from_millis(100));
+    p.verify(None);
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(seen.lock().unwrap().len(), 1);
+    assert_eq!(seen.lock().unwrap()[0]["count_launch"], "false");
+    let mut s: Value = serde_json::from_str(&store.read().unwrap()).unwrap();
+    s["payload"] = v["signature"]["tampered_payload"].clone();
+    store.write(&s.to_string());
+    assert!(!p.verify(None));
+}

@@ -73,6 +73,98 @@ class Vectors(unittest.TestCase):
             self.assertFalse(p.has_feature(c))
         self.assertFalse(self.mk(st, product="prod_other", keys=(f["public_key"],)).has_feature(f["has"][0]))
 
+    def test_feature_checks_need_their_nonce(self):
+        v = V["nonce"]
+        f = V["features"]
+        self.assertTrue(verify_signature(v["payload"], v["signature"], [v["public_key"]]))
+        keys = [v["public_key"], f["public_key"]]
+        signer = None
+        try:
+            from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+            from cryptography.hazmat.primitives import serialization
+            signer = Ed25519PrivateKey.generate()
+            raw = signer.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+            keys.append(__import__("base64").b64encode(raw).decode())
+        except ImportError:
+            pass
+
+        def mk(reply):
+            st = MemoryStore()
+            st.write(json.dumps({"v": 1, "license_key": "K", "instance_id": "inst-1", "payload": f["payload"], "signature": f["signature"], "latest_seen": None, "beta": False, "beta_allowed": None}))
+            p = Purple("prod_test", keys, "1.0.0", machine_id="abc-123", store=st, now=Clock(day("2026-12-05")), integrity_check=False, vm_check=False)
+            calls = []
+
+            def request(method, url, body=None):
+                calls.append((url, body))
+                return reply(body)
+            p._request = request
+            return p, calls
+
+        replayed, calls = mk(lambda body: (200, {"valid": True, "purple": {"payload": v["payload"], "signature": v["signature"]}}))
+        self.assertFalse(replayed.check_feature(v["feature"]))
+        self.assertTrue(calls[0][0].endswith("/v1/licenses/validate"))
+        self.assertEqual(calls[0][1]["feature"], v["feature"])
+        self.assertEqual(calls[0][1]["count_launch"], "false")
+        self.assertRegex(calls[0][1]["nonce"], r"^[A-Za-z0-9_-]{16,64}$")
+        down, _ = mk(lambda body: None)
+        self.assertTrue(down.check_feature(v["feature"]))
+        self.assertFalse(down.check_feature(v["missing_feature"]))
+        gone, _ = mk(lambda body: (404, {"valid": False, "error": "Key not found.", "error_code": "not_found"}))
+        self.assertFalse(gone.check_feature(v["feature"]))
+        if signer is not None:
+            import base64
+
+            def echo(body):
+                payload = base64.urlsafe_b64encode(json.dumps({**v["license"], "nonce": body["nonce"]}).encode()).decode().rstrip("=")
+                sig = base64.urlsafe_b64encode(signer.sign(payload.encode())).decode().rstrip("=")
+                return (200, {"valid": True, "purple": {"payload": payload, "signature": sig}})
+            live, calls = mk(echo)
+            self.assertTrue(live.check_feature(v["feature"]))
+            self.assertFalse(live.check_feature(v["missing_feature"]))
+            self.assertNotEqual(calls[0][1]["nonce"], calls[1][1]["nonce"])
+
+    def test_verify(self):
+        f = V["features"]
+        st = MemoryStore()
+        st.write(json.dumps({"v": 1, "license_key": "K", "instance_id": "inst-1", "payload": f["payload"], "signature": f["signature"], "latest_seen": None, "beta": False, "beta_allowed": None}))
+        clock = Clock(dt.datetime.fromisoformat("2026-12-01T13:00:00+00:00"))
+        p = Purple("prod_test", [f["public_key"]], "1.0.0", machine_id="abc-123", store=st, now=clock, integrity_check=False, vm_check=False)
+        calls = []
+        p._request = lambda method, url, body=None: calls.append(body)
+        self.assertTrue(p.verify())
+        self.assertTrue(p.verify(f["has"][0]))
+        self.assertFalse(p.verify(f["has_not"][0]))
+        self.assertEqual(calls, [])
+        clock.t = day("2026-12-05")
+        self.assertTrue(p.verify())
+        import time
+        for _ in range(50):
+            if calls:
+                break
+            time.sleep(0.01)
+        time.sleep(0.05)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0]["count_launch"], "false")
+        p.verify()
+        time.sleep(0.05)
+        self.assertEqual(len(calls), 1)
+        saved = json.loads(st.read())
+        saved["payload"] = SIG["tampered_payload"]
+        st.write(json.dumps(saved))
+        self.assertFalse(p.verify())
+
+    def test_code_file_in_report(self):
+        import hashlib
+        import tempfile
+        with tempfile.NamedTemporaryFile(delete=False) as t:
+            t.write(b"the app's code")
+        try:
+            r = json.loads(usepurple.integrity_report(None, t.name))
+            self.assertEqual(r["code"], hashlib.sha256(b"the app's code").hexdigest())
+            self.assertNotIn("code", json.loads(usepurple.integrity_report(None, None)))
+        finally:
+            os.unlink(t.name)
+
     def test_vm_classify(self):
         for c in V["vm"]["cases"]:
             self.assertEqual(usepurple.vm_classify(c["vendor"], c["product"], c["hypervisor"]), c["vm"], c)

@@ -188,8 +188,28 @@ public final class PurpleClient implements AutoCloseable {
 
     private static volatile String integrityMemo;
     private static volatile boolean integrityDone;
+    private static final Map<String, String> codeMemo = new java.util.concurrent.ConcurrentHashMap<>();
 
-    public static String integrityReport() {
+    public static String defaultCodeFile() {
+        String cp = System.getProperty("java.class.path");
+        if (cp == null || cp.isEmpty() || cp.contains(File.pathSeparator)) return null;
+        File f = new File(cp);
+        return f.isFile() && cp.toLowerCase(Locale.ROOT).endsWith(".jar") ? f.getAbsolutePath() : null;
+    }
+
+    public static String integrityReport() { return integrityReport(defaultCodeFile()); }
+
+    public static String integrityReport(String codeFile) {
+        String base = baseIntegrityReport();
+        if (base == null || codeFile == null || codeFile.isEmpty()) return base;
+        String code = codeMemo.computeIfAbsent(codeFile, f -> {
+            try { return hex(sha256(Files.readAllBytes(new File(f).toPath()))); } catch (Throwable e) { return ""; }
+        });
+        if (code.isEmpty()) return base;
+        return base.substring(0, base.length() - 1) + ",\"code\":" + Json.quote(code) + "}";
+    }
+
+    private static String baseIntegrityReport() {
         if (integrityDone) return integrityMemo;
         String os = osName();
         String path = null;
@@ -379,6 +399,61 @@ public final class PurpleClient implements AutoCloseable {
     }
 
     public boolean hasFeature(String code) { return features().contains(code); }
+
+    private static boolean hasCode(LicenseState st, String code) {
+        return st.valid && st.license != null && st.license.getFeatures().contains(code);
+    }
+
+    public boolean checkFeature(String code) {
+        if (code == null || code.isEmpty()) return false;
+        byte[] b = new byte[18];
+        new SecureRandom().nextBytes(b);
+        String nonce = Base64.getUrlEncoder().withoutPadding().encodeToString(b);
+        Map<String, String> extra = new LinkedHashMap<>();
+        extra.put("feature", code);
+        extra.put("nonce", nonce);
+        extra.put("count_launch", "false");
+        LicenseState st = checkOnce(extra);
+        if (!hasCode(st, code)) return false;
+        return st.offline || nonce.equals(Json.str(st.license.getRaw(), "nonce"));
+    }
+
+    public boolean verify() { return verify(null); }
+
+    public boolean verify(String feature) {
+        LicenseState st = status();
+        refreshIfStale(st);
+        if (!st.valid) return false;
+        return feature == null || hasCode(st, feature);
+    }
+
+    private final Object refreshGate = new Object();
+    private boolean refreshing;
+    private Instant lastRefresh;
+
+    private void refreshIfStale(LicenseState st) {
+        if (st.licenseKey == null && !(st.license != null && st.license.isTrial())) return;
+        Instant t = now.get();
+        Instant c = st.license == null ? null : st.license.getCheckedAt();
+        if (c != null && t.isBefore(c.plus(Duration.ofHours(24)))) return;
+        synchronized (refreshGate) {
+            if (refreshing || (lastRefresh != null && t.isBefore(lastRefresh.plus(Duration.ofHours(1))))) return;
+            refreshing = true;
+            lastRefresh = t;
+        }
+        Thread th = new Thread(() -> {
+            try {
+                Map<String, String> extra = new LinkedHashMap<>();
+                extra.put("count_launch", "false");
+                checkOnce(extra);
+            } catch (RuntimeException e) {
+            } finally {
+                synchronized (refreshGate) { refreshing = false; }
+            }
+        }, "purple-refresh");
+        th.setDaemon(true);
+        th.start();
+    }
 
     public Usage usage() {
         SignedLicense lic = status().license;
@@ -646,9 +721,11 @@ public final class PurpleClient implements AutoCloseable {
         }
     }
 
-    public LicenseState startTrial() {
+    public LicenseState startTrial() { return startTrial(null); }
+
+    private LicenseState startTrial(Map<String, String> extra) {
         Saved s = load();
-        if (s.licenseKey != null) return check();
+        if (s.licenseKey != null) return extra != null ? checkOnce(extra) : check();
         StringBuilder sb = new StringBuilder("{");
         sb.append("\"product_id\":").append(Json.quote(o.productId));
         sb.append(",\"fingerprint\":").append(Json.quote(getDeviceId()));
@@ -656,6 +733,7 @@ public final class PurpleClient implements AutoCloseable {
         sb.append(",\"app_version\":").append(Json.quote(o.appVersion));
         String vm = o.vmCheck ? vmReport() : null;
         if (vm != null) sb.append(",\"vm\":").append(Json.quote(vm));
+        if (extra != null) for (String k : new String[] { "nonce", "feature" }) if (extra.get(k) != null) sb.append(',').append(Json.quote(k)).append(':').append(Json.quote(extra.get(k)));
         sb.append('}');
         Reply r = post("/v1/trials/start", sb.toString(), "application/json");
         Map<String, Object> block = Json.obj(r.json, "purple");
@@ -781,7 +859,9 @@ public final class PurpleClient implements AutoCloseable {
         }
     }
 
-    private Reply call(String kind, Saved s, long amount) {
+    private Reply call(String kind, Saved s, long amount) { return call(kind, s, amount, null); }
+
+    private Reply call(String kind, Saved s, long amount, Map<String, String> extra) {
         StringBuilder sb = new StringBuilder("{");
         sb.append("\"license_key\":").append(Json.quote(s.licenseKey != null ? s.licenseKey : ""));
         sb.append(",\"product_id\":").append(Json.quote(o.productId));
@@ -796,27 +876,30 @@ public final class PurpleClient implements AutoCloseable {
         if (!kind.equals("deactivate")) {
             sb.append(",\"device_secret\":").append(Json.quote(deviceSecret()));
             if (o.integrityCheck) {
-                String rep = o.integrityReport != null ? o.integrityReport.get() : integrityReport();
+                String rep = o.integrityReport != null ? o.integrityReport.get() : integrityReport(o.codeFile != null ? o.codeFile : defaultCodeFile());
                 if (rep != null) sb.append(",\"integrity\":").append(Json.quote(rep));
             }
             String vm = o.vmCheck ? vmReport() : null;
             if (vm != null) sb.append(",\"vm\":").append(Json.quote(vm));
         }
         if (kind.equals("use")) sb.append(",\"amount\":").append(Json.quote(Long.toString(amount)));
+        if (extra != null) for (Map.Entry<String, String> e : extra.entrySet()) sb.append(',').append(Json.quote(e.getKey())).append(':').append(Json.quote(e.getValue()));
         sb.append('}');
         return post("/v1/licenses/" + kind, sb.toString(), "application/json");
     }
 
     public LicenseState activate(String licenseKey) { return afterCheck(activateOnce(licenseKey), false); }
 
-    private LicenseState activateOnce(String licenseKey) {
+    private LicenseState activateOnce(String licenseKey) { return activateOnce(licenseKey, null); }
+
+    private LicenseState activateOnce(String licenseKey, Map<String, String> extra) {
         Saved prev = load();
         Saved s = new Saved();
         s.licenseKey = licenseKey == null ? "" : licenseKey.trim();
         s.latestSeen = prev.latestSeen;
         s.beta = prev.beta;
         s.betaAllowed = prev.betaAllowed;
-        Reply r = call("activate", s, 0);
+        Reply r = call("activate", s, 0, extra);
         if (r.status == 0) return no(s, LicenseReason.SERVER, true, UNREACHABLE, null);
         Map<String, Object> block = Json.obj(r.json, "purple");
         String payload = Json.str(block, "payload");
@@ -855,18 +938,20 @@ public final class PurpleClient implements AutoCloseable {
 
     public LicenseState check() { return afterCheck(checkOnce(), false); }
 
-    private LicenseState checkOnce() {
+    private LicenseState checkOnce() { return checkOnce(null); }
+
+    private LicenseState checkOnce(Map<String, String> extra) {
         Saved s = load();
         String managed = managedKey();
         if (managed != null && !managed.equals(s.licenseKey)) {
-            LicenseState r = activateOnce(managed);
+            LicenseState r = activateOnce(managed, extra);
             if (r.valid || s.licenseKey == null) return r;
             s = load();
         }
-        if (s.licenseKey == null && s.trial) return startTrial();
-        if (s.licenseKey != null && s.instanceId == null && s.floating) return activateOnce(s.licenseKey);
+        if (s.licenseKey == null && s.trial) return startTrial(extra);
+        if (s.licenseKey != null && s.instanceId == null && s.floating) return activateOnce(s.licenseKey, extra);
         if (s.licenseKey == null || s.instanceId == null) return status();
-        Reply r = call("validate", s, 0);
+        Reply r = call("validate", s, 0, extra);
         if (r.status == 0 || r.status >= 500) return status();
         Map<String, Object> block = Json.obj(r.json, "purple");
         String payload = Json.str(block, "payload");
@@ -876,7 +961,7 @@ public final class PurpleClient implements AutoCloseable {
         boolean wasFloating = s.floating || (savedLic != null && savedLic.isFloating());
         String code = Json.str(r.json, "error_code");
         boolean instanceGone = "instance_not_found".equals(code) || (code == null && msg != null && msg.contains("instance"));
-        if (wasFloating && r.status == 404 && instanceGone) return activateOnce(s.licenseKey);
+        if (wasFloating && r.status == 404 && instanceGone) return activateOnce(s.licenseKey, extra);
         if ("no_seats".equals(code)) {
             LicenseState n = no(s, LicenseReason.NO_SEATS, false, msg, payload != null ? decode(payload) : null);
             n.errorCode = code;

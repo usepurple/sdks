@@ -841,6 +841,7 @@ struct Inner {
     agent: ureq::Agent,
     // Reads and writes of the saved state happen one at a time.
     lock: Mutex<()>,
+    refresh: Mutex<(bool, i64)>,
 }
 
 enum Reply {
@@ -883,7 +884,7 @@ impl Purple {
         }
         let store: Arc<dyn Store> = cfg.store.clone().unwrap_or_else(|| Arc::new(FileStore::new(default_store_path(&cfg.product_id))));
         let agent = agent_for(&cfg, &cfg.api_base, Some(cfg.timeout))?;
-        Ok(Purple { inner: Arc::new(Inner { cfg, store, device: OnceLock::new(), agent, lock: Mutex::new(()) }) })
+        Ok(Purple { inner: Arc::new(Inner { cfg, store, device: OnceLock::new(), agent, lock: Mutex::new(()), refresh: Mutex::new((false, 0)) }) })
     }
 
     pub fn config(&self) -> &Config { &self.inner.cfg }
@@ -931,9 +932,9 @@ impl Purple {
         }
     }
 
-    fn call(&self, kind: &str, st: &mut Saved) -> Reply { self.call_with(kind, st, None) }
+    fn call(&self, kind: &str, st: &mut Saved) -> Reply { self.call_with(kind, st, None, &Map::new()) }
 
-    fn call_with(&self, kind: &str, st: &mut Saved, amount: Option<i64>) -> Reply {
+    fn call_with(&self, kind: &str, st: &mut Saved, amount: Option<i64>, extra: &Map<String, Value>) -> Reply {
         let c = &self.inner.cfg;
         let mut body = json!({ "license_key": st.license_key.clone().unwrap_or_default(), "product_id": c.product_id, "app_version": c.app_version });
         if let Some(r) = &c.app_released_at { body["app_released_at"] = json!(r); }
@@ -958,6 +959,7 @@ impl Purple {
             if c.vm_check { if let Some(vm) = vm_report() { body["vm"] = json!(vm); } }
         }
         if let Some(a) = amount { body["amount"] = json!(a.to_string()); }
+        for (k, v) in extra { body[k] = v.clone(); }
         self.post(&format!("/v1/licenses/{kind}"), body)
     }
 
@@ -1045,7 +1047,7 @@ impl Purple {
             drop(g);
             return Ok(UsageResult { usage: self.usage(), ..fail("not_activated", None) });
         }
-        let j = match self.call_with("use", &mut st, Some(amount)) {
+        let j = match self.call_with("use", &mut st, Some(amount), &Map::new()) {
             Reply::Got(code, j) if code < 500 => j,
             _ => { drop(g); return Ok(UsageResult { usage: self.usage(), ..fail("unreachable", None) }); }
         };
@@ -1081,15 +1083,15 @@ impl Purple {
     /// Activate a key on this computer. Call it when the person enters their key.
     pub fn activate(&self, license_key: &str) -> LicenseState {
         let _g = self.inner.lock.lock().unwrap();
-        self.activate_once(license_key)
+        self.activate_once(license_key, &Map::new())
     }
 
-    fn activate_once(&self, license_key: &str) -> LicenseState {
+    fn activate_once(&self, license_key: &str, extra: &Map<String, Value>) -> LicenseState {
         let key = license_key.trim().to_string();
         let prev = self.load();
         let mut st = prev.clone();
         st.license_key = Some(key.clone());
-        let (status, j) = match self.call("activate", &mut st) {
+        let (status, j) = match self.call_with("activate", &mut st, None, extra) {
             Reply::Unreachable => return LicenseState::no(Reason::Server, Some(UNREACHABLE.into()), true, Some(key)),
             Reply::Got(code, j) => (code, j),
         };
@@ -1134,13 +1136,15 @@ impl Purple {
 
     /// Check the license: with purple when it can be reached, from the saved reply when it can't. Call it at launch,
     /// and for floating keys every `heartbeat_seconds` while the app runs.
-    pub fn check(&self) -> LicenseState {
+    pub fn check(&self) -> LicenseState { self.check_with(&Map::new()) }
+
+    fn check_with(&self, extra: &Map<String, Value>) -> LicenseState {
         let _g = self.inner.lock.lock().unwrap();
         let mut st = self.load();
         // Business deployment: a key IT set wins, and is activated silently the first time it's seen.
         if let Some(managed) = self.managed_key() {
             if st.license_key.as_deref() != Some(managed.as_str()) {
-                let r = self.activate_once(&managed);
+                let r = self.activate_once(&managed, extra);
                 // If IT's key doesn't work, the key the app already has carries on.
                 if r.valid || st.license_key.is_none() { return r; }
                 st = self.load();
@@ -1148,15 +1152,15 @@ impl Purple {
         }
         if st.license_key.is_none() && st.trial {
             drop(_g);
-            return self.start_trial();
+            return self.start_trial_with(extra);
         }
         let Some(key) = st.license_key.clone() else { drop(_g); return self.status() };
         if st.instance_id.is_none() {
-            if st.floating { return self.activate_once(&key); }
+            if st.floating { return self.activate_once(&key, extra); }
             drop(_g);
             return self.status();
         }
-        let (status, j) = match self.call("validate", &mut st) {
+        let (status, j) = match self.call_with("validate", &mut st, None, extra) {
             Reply::Got(code, j) if code < 500 => (code, j),
             _ => { drop(_g); return self.status(); }
         };
@@ -1168,7 +1172,7 @@ impl Purple {
         let was_floating = st.floating || st.payload.as_deref().and_then(decode_payload).map(|l| l.floating).unwrap_or(false);
         let gone = code.as_deref() == Some("instance_not_found") || (code.is_none() && message.as_deref().map(|m| m.contains("instance")).unwrap_or(false));
         // Floating: this copy's seat was freed (by the buyer, or after it stopped checking in). Take one again.
-        if was_floating && status == 404 && gone { return self.activate_once(&key); }
+        if was_floating && status == 404 && gone { return self.activate_once(&key, extra); }
         if status == 404 {
             // The key or this computer's activation no longer exists (deleted, or deactivated from the dashboard).
             st.payload = None;
@@ -1200,13 +1204,16 @@ impl Purple {
 
     /// Start the free trial on this computer, or pick up the one it already has. A trial belongs to the computer:
     /// asking again (after a reinstall, say) gives back the same trial and end date. Activating a key replaces it.
-    pub fn start_trial(&self) -> LicenseState {
+    pub fn start_trial(&self) -> LicenseState { self.start_trial_with(&Map::new()) }
+
+    fn start_trial_with(&self, extra: &Map<String, Value>) -> LicenseState {
         let _g = self.inner.lock.lock().unwrap();
         let st = self.load();
-        if st.license_key.is_some() { drop(_g); return self.check(); }
+        if st.license_key.is_some() { drop(_g); return self.check_with(extra); }
         let c = &self.inner.cfg;
         let mut body = json!({ "product_id": c.product_id, "fingerprint": self.device_id(), "instance_name": c.device_name, "app_version": c.app_version });
         if c.vm_check { if let Some(vm) = vm_report() { body["vm"] = json!(vm); } }
+        for k in ["nonce", "feature"] { if let Some(v) = extra.get(k) { body[k] = v.clone(); } }
         let (status, j) = match self.post("/v1/trials/start", body) {
             Reply::Got(code, j) => (code, j),
             Reply::Unreachable => {
@@ -1224,6 +1231,50 @@ impl Purple {
         let out = self.judge(&mut t, &payload, &sig, false, message);
         if out.license.as_ref().map(|l| l.trial).unwrap_or(false) { self.save(&t); }
         out
+    }
+
+    pub fn check_feature(&self, code: &str) -> bool {
+        if code.is_empty() { return false; }
+        let mut b = [0u8; 18];
+        OsRng.fill_bytes(&mut b);
+        let nonce = URL_SAFE_NO_PAD.encode(b);
+        let mut extra = Map::new();
+        extra.insert("feature".into(), json!(code));
+        extra.insert("nonce".into(), json!(nonce));
+        extra.insert("count_launch".into(), json!("false"));
+        let st = self.check_with(&extra);
+        let Some(lic) = st.license.as_ref().filter(|l| st.valid && l.features.iter().any(|f| f == code)) else { return false };
+        st.offline || lic.raw.get("nonce").and_then(Value::as_str) == Some(nonce.as_str())
+    }
+
+    pub fn verify(&self, feature: Option<&str>) -> bool {
+        let st = self.status();
+        self.refresh_if_stale(&st);
+        if !st.valid { return false; }
+        match (feature, st.license.as_ref()) {
+            (Some(f), Some(l)) => l.features.iter().any(|x| x == f),
+            (Some(_), None) => false,
+            _ => true,
+        }
+    }
+
+    fn refresh_if_stale(&self, st: &LicenseState) {
+        if st.license_key.is_none() && !st.license.as_ref().map(|l| l.trial).unwrap_or(false) { return; }
+        let now = self.now_ms();
+        let checked = st.license.as_ref().and_then(|l| parse_time(&l.checked_at)).unwrap_or(0);
+        if now - checked < DAY_MS { return; }
+        {
+            let mut r = self.inner.refresh.lock().unwrap();
+            if r.0 || (r.1 != 0 && now - r.1 < DAY_MS / 24) { return; }
+            *r = (true, now);
+        }
+        let me = self.clone();
+        std::thread::spawn(move || {
+            let mut extra = Map::new();
+            extra.insert("count_launch".into(), json!("false"));
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| me.check_with(&extra)));
+            me.inner.refresh.lock().unwrap().0 = false;
+        });
     }
 
     /// Offline activation, step 1: this computer's activation request, as text to save to a file (for example
@@ -1459,6 +1510,10 @@ impl Purple {
     pub async fn record_usage_async(&self, amount: i64) -> Result<UsageResult, Error> {
         let me = self.clone();
         tokio::task::spawn_blocking(move || me.record_usage(amount)).await.expect("purple: a background task panicked")
+    }
+    pub async fn check_feature_async(&self, code: String) -> bool {
+        let me = self.clone();
+        tokio::task::spawn_blocking(move || me.check_feature(&code)).await.expect("purple: a background task panicked")
     }
 }
 

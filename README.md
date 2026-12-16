@@ -149,6 +149,35 @@ It's true only while the license is valid and includes the code; a refused reply
 | C / C++ | `purple_has_feature(p, "export_pdf")` / `state.has_feature("export_pdf")` |
 | Unreal | `HasFeature(State, "export_pdf")` on the purple subsystem |
 
+### Checks at the moment of use
+
+A check done once at launch is one place for a crack to patch. Check a premium feature when it's used instead. The
+feature check asks purple right then and sends a fresh one-time code, which purple signs back into its reply, so an old
+reply played back doesn't count. It doesn't use up a launch. When purple can't be reached, the saved signed reply
+decides, as it does offline at launch.
+
+The second call checks the saved signed reply again from scratch, offline, so it's fast enough to call wherever it
+matters: opening a document, saving, exporting. Call it from several places so there's no single check to patch. When
+the saved reply is more than a day old, the Node, Python, Rust, Swift, Java, Go and .NET SDKs also start one quiet
+check with purple in the background, at most one an hour, without using up a launch. The C, C++ and Unreal SDKs and
+the WordPress library check offline only, so keep calling the check at launch or on a timer there.
+
+| SDK | Check with purple now | Check the saved reply |
+| --- | --- | --- |
+| Node / Electron | `await purple.checkFeature("export_pdf")` | `purple.verify("export_pdf")` |
+| Python | `purple.check_feature("export_pdf")` | `purple.verify("export_pdf")` |
+| Rust | `purple.check_feature("export_pdf")` | `purple.verify(Some("export_pdf"))` |
+| Swift | `await purple.checkFeature("export_pdf")` | `purple.verify("export_pdf")` |
+| Java / Android | `purple.checkFeature("export_pdf")` | `purple.verify("export_pdf")` |
+| Go | `client.CheckFeature(ctx, "export_pdf")` | `client.Verify("export_pdf")` |
+| .NET / Unity | `await client.CheckFeatureAsync("export_pdf")` | `client.Verify("export_pdf")` |
+| C / C++ | `purple_check_feature(p, "export_pdf")` / `client.check_feature("export_pdf")` | `purple_verify(p, "export_pdf")` / `client.verify("export_pdf")` |
+| Unreal | `CheckFeature("export_pdf", Done)` or the Check Feature node | `Verify("export_pdf")` |
+| WordPress | `$license->check_feature( 'export_pdf' )` | `$license->verify( 'export_pdf' )` |
+
+Leave out the feature code to check only that the license is valid. Each feature check is counted on the product's
+Features page in purple, so you can see which features people use.
+
 ## Usage-based licenses
 
 A tier can give each key a number of units, such as exports, minutes or credits, per month, per year or in total. Before the app does the work, it records the units with purple. purple counts them only while the key works and units are left, so do the work only when the result is ok. A negative amount gives units back. Recording needs the internet; the count from the last signed reply is there offline too.
@@ -194,6 +223,25 @@ signature, or makes whoever patched it sign it as someone else. In purple, set y
 on the product and choose what happens to a modified copy: record it (the default), stop sending it protected content,
 or refuse the key (reason `tampered`). Nothing is sent about the person, and on Linux only the hash is sent. Turn it off
 with the SDK's integrity-check option (`integrityCheck: false`, `integrity_check=False`, and so on).
+
+### Only official builds
+
+A copy that was patched and then signed again with another certificate can still pass a signature check that
+doesn't know your Team ID. To catch it, turn on "Only official builds" in the product's tamper settings, and register
+each release once it's signed:
+
+```sh
+npx @usepurple/cli builds add 2.4.1 "path/to/Your App.app" --product prd_...
+```
+
+The CLI finds the file to hash: a Mac app's main executable, an Electron app's app.asar, a Windows .exe or .dll, an
+Android APK, or the file you give it. You can also add a build's SHA-256 by hand in the dashboard. A copy of that
+version whose hash matches none of its official builds counts as modified, and gets what you chose for modified copies.
+A version with no official builds listed is never flagged, so forgetting to register a release locks nobody out. The
+dashboard also lists the builds it has seen in the last 90 days, so you can mark one as official from there.
+
+For apps whose code isn't the program itself, the SDK hashes the code file: Electron's app.asar, a Java jar, a .NET
+entry assembly, a Python script's main file, and for Node and Unity the file you name with the SDK's code-file option.
 
 ## Signature self-check (macOS)
 

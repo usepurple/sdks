@@ -28,6 +28,7 @@ public final class PurpleOptions {
     boolean heartbeat = true;
     String platform;
     Supplier<String> integrityReport;
+    String codeFile;
 
     public PurpleOptions productId(String v) { productId = v; return this; }
     public PurpleOptions publicKeys(String... v) { publicKeys = new ArrayList<>(Arrays.asList(v)); return this; }
@@ -50,6 +51,7 @@ public final class PurpleOptions {
     public PurpleOptions heartbeat(boolean v) { heartbeat = v; return this; }
     public PurpleOptions platform(String v) { platform = v; return this; }
     public PurpleOptions integrityReport(Supplier<String> v) { integrityReport = v; return this; }
+    public PurpleOptions codeFile(String v) { codeFile = v; return this; }
 
     public String getProductId() { return productId; }
     public List<String> getPublicKeys() { return publicKeys; }

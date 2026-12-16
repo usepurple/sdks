@@ -1,10 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert";
-import { mkdtemp, writeFile, rm } from "node:fs/promises";
+import { mkdtemp, writeFile, rm, mkdir } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
-import { parseArgs, parseSpec, guessPlatform, guessArch, expandFiles, release } from "../purple.mjs";
+import { parseArgs, parseSpec, guessPlatform, guessArch, expandFiles, release, codeFile, addBuilds } from "../purple.mjs";
 
 test("options come from flags first, then the environment", () => {
   const o = parseArgs(["release", "2.4.1", "--product", "prd_a", "--file", "a.dmg", "--publish", "--rollout=25"], { PURPLE_FILES: "b.exe\n\nc.AppImage", PURPLE_CHANNEL: "beta", PURPLE_API_KEY: "pk_test_x" });
@@ -134,6 +134,46 @@ test("clear errors before anything is sent", async () => {
 });
 
 const live = process.env.PURPLE_API_KEY && process.env.PURPLE_API_BASE && process.env.PURPLE_TEST_PRODUCT;
+
+test("builds add hashes the app's code and registers it", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "purple-cli-"));
+  try {
+    const app = path.join(dir, "My App.app");
+    await mkdir(path.join(app, "Contents", "MacOS"), { recursive: true });
+    await writeFile(path.join(app, "Contents", "Info.plist"), "<plist><dict><key>CFBundleExecutable</key>\n<string>MyApp</string></dict></plist>");
+    await writeFile(path.join(app, "Contents", "MacOS", "MyApp"), "mac code");
+    await writeFile(path.join(app, "Contents", "MacOS", "helper"), "other");
+    const electron = path.join(dir, "win-unpacked");
+    await mkdir(path.join(electron, "resources"), { recursive: true });
+    await writeFile(path.join(electron, "resources", "app.asar"), "asar code");
+    assert.deepStrictEqual(await codeFile(app), { file: path.join(app, "Contents", "MacOS", "MyApp"), os: "mac" });
+    assert.deepStrictEqual(await codeFile(electron), { file: path.join(electron, "resources", "app.asar"), os: "any" });
+    await assert.rejects(codeFile(dir), /is a folder/);
+    const o = parseArgs(["builds", "add", "2.4.1", app, electron, "--product", "prd_a", "--label", "Release"], { PURPLE_API_KEY: "pk_test_x" });
+    assert.strictEqual(o.sub, "add");
+    assert.strictEqual(o.version, "2.4.1");
+    assert.deepStrictEqual(o.paths, [app, electron]);
+    const sent = [];
+    const fetchImpl = async (url, init) => {
+      sent.push({ url, init, body: JSON.parse(init.body) });
+      return new Response(JSON.stringify({ added: 2, checksum: false, official_builds: [], seen_builds: [] }), { status: 201, headers: { "content-type": "application/json" } });
+    };
+    const out = [];
+    await addBuilds(o, { log: (m) => out.push(m), fetchImpl });
+    assert.strictEqual(sent[0].url, "https://api.usepurple.dev/v1/products/prd_a/builds");
+    assert.strictEqual(sent[0].init.method, "POST");
+    assert.match(sent[0].init.headers["User-Agent"], /^purple-cli\//);
+    const sha = (t) => createHash("sha256").update(t).digest("hex");
+    assert.deepStrictEqual(sent[0].body.builds, [
+      { app_version: "2.4.1", os: "mac", sha256: sha("mac code"), label: "Release" },
+      { app_version: "2.4.1", os: "any", sha256: sha("asar code"), label: "Release" },
+    ]);
+    assert.match(out.at(-1), /Only official builds/);
+    await assert.rejects(addBuilds({ ...o, os: "beos" }, { fetchImpl }), /mac, windows/);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
 
 test("against a real purple API", { skip: !live }, async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "purple-cli-"));

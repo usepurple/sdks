@@ -280,6 +280,45 @@ if (Environment.GetEnvironmentVariable("PURPLE_PROTECTED") is string pf && Envir
     Check((await pc.CheckAsync()).Valid && pc.ProtectedValues().Count == 2, "still there after a check");
 }
 
+{
+    var n = v.GetProperty("nonce");
+    var f = v.GetProperty("features");
+    Check(PurpleClient.VerifySignature(S(n, "payload"), S(n, "signature"), new[] { S(n, "public_key") }), "nonce vector signature");
+    var bodies = new List<string>();
+    var status = 200;
+    var reply = "{\"valid\":true,\"purple\":{\"payload\":\"" + S(n, "payload") + "\",\"signature\":\"" + S(n, "signature") + "\"}}";
+    PurpleClient Mk(string api, HttpMessageHandler? handler)
+    {
+        var store = new MemoryStore();
+        store.Write("{\"v\":1,\"license_key\":\"K\",\"instance_id\":\"inst-1\",\"payload\":\"" + S(f, "payload") + "\",\"signature\":\"" + S(f, "signature") + "\",\"latest_seen\":null,\"beta\":false,\"beta_allowed\":null}");
+        return new PurpleClient(new PurpleOptions
+        {
+            ProductId = "prod_test", PublicKeys = new[] { S(n, "public_key"), S(f, "public_key") }, AppVersion = "1.0.0", Store = store, MachineId = "abc-123",
+            Now = () => DateTimeOffset.Parse("2026-12-05T00:00:00Z"), ApiBase = api, Handler = handler, IntegrityCheck = false, VmCheck = false, Heartbeat = false
+        });
+    }
+    var fake = new FakeLicense(body => { lock (bodies) bodies.Add(body); return (status, reply); });
+    using (var p = Mk("https://api.example.test", fake))
+    {
+        Check(!await p.CheckFeatureAsync(S(n, "feature")), "a reply with another nonce never counts");
+        var sent = JsonDocument.Parse(bodies[0]).RootElement;
+        Check(S(sent, "feature") == S(n, "feature") && S(sent, "count_launch") == "false" && S(sent, "nonce").Length == 24, "CheckFeatureAsync sends the feature, a nonce and no launch");
+    }
+    status = 404;
+    reply = "{\"valid\":false,\"error\":\"Key not found.\",\"error_code\":\"not_found\"}";
+    using (var p = Mk("https://api.example.test", fake)) Check(!await p.CheckFeatureAsync(S(n, "feature")) && !p.Verify(), "a removed key fails");
+    using (var p = Mk("http://127.0.0.1:9", null))
+    {
+        Check(await p.CheckFeatureAsync(S(n, "feature")) && !await p.CheckFeatureAsync(S(n, "missing_feature")), "offline, the saved reply decides");
+        Check(p.Verify() && p.Verify(S(n, "feature")) && !p.Verify(S(n, "missing_feature")), "Verify checks the saved reply and the feature");
+    }
+    var code = Path.GetTempFileName();
+    File.WriteAllText(code, "app code");
+    var rep = PurpleClient.IntegrityReport(code);
+    Check(rep != null && rep.EndsWith(",\"code\":\"58b4a8c08a3c3143ea106169da90122780328604ad1447a1a56d773103425768\"}"), "integrity report carries the code checksum");
+    File.Delete(code);
+}
+
 Console.WriteLine($"{checks - failures}/{checks} checks passed");
 return failures == 0 ? 0 : 1;
 
@@ -289,4 +328,16 @@ sealed class FakeUpdates : HttpMessageHandler
     public FakeUpdates(Func<string> reply) { this.reply = reply; }
     protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, System.Threading.CancellationToken ct) =>
         Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(reply(), Encoding.UTF8, "application/json") });
+}
+
+sealed class FakeLicense : HttpMessageHandler
+{
+    private readonly Func<string, (int, string)> reply;
+    public FakeLicense(Func<string, (int, string)> reply) { this.reply = reply; }
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, System.Threading.CancellationToken ct)
+    {
+        var body = request.Content == null ? "" : await request.Content.ReadAsStringAsync();
+        var (status, text) = reply(body);
+        return new HttpResponseMessage((HttpStatusCode)status) { Content = new StringContent(text, Encoding.UTF8, "application/json") };
+    }
 }

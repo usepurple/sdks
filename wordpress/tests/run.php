@@ -188,6 +188,56 @@ foreach ( $vectors['features']['has_not'] as $code ) {
 }
 expect( 'a single-app key has no bundle', null === $clean->bundle() );
 
+$nv      = $vectors['nonce'];
+$pair    = sodium_crypto_sign_keypair();
+$own_key = base64_encode( sodium_crypto_sign_publickey( $pair ) );
+$own     = client( new MemoryStore(), $api, $now, 'ABC-123', array( $vectors['features']['public_key'], $nv['public_key'], $own_key ) );
+$own->activate( 'PRPL-FEAT' );
+expect( 'the nonce vector is signed', Client::verify_signature( $nv['payload'], $nv['signature'], array( $nv['public_key'] ) ) );
+$api->replies['/v1/licenses/validate'] = function ( $body ) use ( $nv, $pair ) {
+	$license          = $nv['license'];
+	$license['nonce'] = $body['nonce'];
+	$payload          = Client::b64url( json_encode( $license ) );
+	return array(
+		'status' => 200,
+		'json'   => array(
+			'valid'  => true,
+			'purple' => array(
+				'payload'   => $payload,
+				'signature' => Client::b64url( sodium_crypto_sign_detached( $payload, sodium_crypto_sign_secretkey( $pair ) ) ),
+			),
+		),
+	);
+};
+expect( 'check_feature allows a feature purple signs for this request', $own->check_feature( $nv['feature'] ) );
+$asked = $api->last( '/v1/licenses/validate' );
+expect( 'check_feature sends the feature, a nonce and no launch', $nv['missing_feature'] !== $asked['feature'] && $nv['feature'] === $asked['feature'] && 24 === strlen( $asked['nonce'] ) && 'false' === $asked['count_launch'] );
+expect( 'check_feature refuses a feature the license lacks', ! $own->check_feature( $nv['missing_feature'] ) );
+$api->replies['/v1/licenses/validate'] = array(
+	'status' => 200,
+	'json'   => array(
+		'valid'  => true,
+		'purple' => array(
+			'payload'   => $nv['payload'],
+			'signature' => $nv['signature'],
+		),
+	),
+);
+expect( 'a reply with another nonce never counts', ! $own->check_feature( $nv['feature'] ) );
+unset( $api->replies['/v1/licenses/validate'] );
+expect( 'offline, the saved reply decides', $own->check_feature( $nv['feature'] ) && ! $own->check_feature( $nv['missing_feature'] ) );
+expect( 'verify checks the saved reply and the feature', $own->verify() && $own->verify( $nv['feature'] ) && ! $own->verify( $nv['missing_feature'] ) );
+$api->replies['/v1/licenses/validate'] = array(
+	'status' => 404,
+	'json'   => array(
+		'valid'      => false,
+		'error'      => 'Key not found.',
+		'error_code' => 'not_found',
+	),
+);
+expect( 'a removed key fails check_feature and verify', ! $own->check_feature( $nv['feature'] ) && ! $own->verify() );
+unset( $api->replies['/v1/licenses/validate'] );
+
 $bundled = client( new MemoryStore(), $api, $now, 'ABC-123', array( $vectors['bundle']['public_key'] ) );
 $api->replies['/v1/licenses/activate'] = array(
 	'status' => 200,

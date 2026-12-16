@@ -2,13 +2,13 @@
 // test/.fixture.json describes it (see testdata/README.md); without it they're skipped.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, mkdtempSync, rmSync, statSync } from "node:fs";
+import { existsSync, readFileSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Purple, MemoryStore, FileStore, verifySignature, deviceIdFor, decodePayload, vmClassify, compareVersions } from "../dist/index.js";
+import { Purple, MemoryStore, FileStore, verifySignature, deviceIdFor, decodePayload, vmClassify, compareVersions, integrityReport } from "../dist/index.js";
 
 const V = JSON.parse(readFileSync(new URL("../../testdata/vectors.json", import.meta.url), "utf8"));
 const fixPath = new URL("./.fixture.json", import.meta.url);
@@ -51,6 +51,78 @@ test("shared vector: features", () => {
   for (const c of f.has) assert.equal(p.hasFeature(c), true);
   for (const c of f.has_not) assert.equal(p.hasFeature(c), false);
   assert.equal(mk("prod_other").hasFeature(f.has[0]), false, "no features when the license isn't valid");
+});
+test("shared vector: feature checks need the nonce they sent", async () => {
+  const v = V.nonce;
+  assert.equal(verifySignature(v.payload, v.signature, [v.public_key]), true);
+  assert.equal(decodePayload(v.payload).nonce, v.nonce);
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const pub = Buffer.from(publicKey.export({ format: "jwk" }).x, "base64url").toString("base64");
+  const echo = (body) => {
+    const payload = Buffer.from(JSON.stringify({ ...v.license, nonce: body.nonce })).toString("base64url");
+    return { valid: true, purple: { payload, signature: sign(null, Buffer.from(payload, "utf8"), privateKey).toString("base64url") } };
+  };
+  const mk = (reply) => {
+    const store = new MemoryStore();
+    store.write(JSON.stringify({ v: 1, license_key: "K", instance_id: "inst-1", payload: V.features.payload, signature: V.features.signature, latest_seen: null, beta: false, beta_allowed: null }));
+    const calls = [];
+    const fetchFn = async (url, init) => {
+      const body = JSON.parse(init.body);
+      calls.push({ url, body });
+      if (reply === "down") throw new Error("offline");
+      const out = reply(body);
+      return new Response(JSON.stringify(out), { status: out.error_code === "not_found" ? 404 : 200, headers: { "Content-Type": "application/json" } });
+    };
+    return { calls, p: new Purple({ productId: "prod_test", publicKeys: [v.public_key, V.features.public_key, pub], appVersion: "1.0.0", store, machineId: "abc-123", now: () => new Date("2026-12-05T00:00:00Z"), fetch: fetchFn, integrityCheck: false, vmCheck: false }) };
+  };
+  const live = mk(echo);
+  assert.equal(await live.p.checkFeature(v.feature), true);
+  assert.equal(await live.p.checkFeature(v.missing_feature), false);
+  assert.equal(live.calls[0].url.endsWith("/v1/licenses/validate"), true);
+  assert.equal(live.calls[0].body.feature, v.feature);
+  assert.equal(live.calls[0].body.count_launch, "false");
+  assert.match(live.calls[0].body.nonce, /^[A-Za-z0-9_-]{16,64}$/);
+  assert.notEqual(live.calls[0].body.nonce, live.calls[1].body.nonce, "a fresh nonce every time");
+  const replayed = mk(() => ({ valid: true, purple: { payload: v.payload, signature: v.signature } }));
+  assert.equal(await replayed.p.checkFeature(v.feature), false, "a reply with another nonce never counts");
+  const down = mk("down");
+  assert.equal(await down.p.checkFeature(v.feature), true, "offline, the saved reply decides");
+  assert.equal(await down.p.checkFeature(v.missing_feature), false);
+  const gone = mk(() => ({ valid: false, error: "Key not found.", error_code: "not_found" }));
+  assert.equal(await gone.p.checkFeature(v.feature), false);
+});
+test("the tamper report carries a hash of the app's code file", () => {
+  const dir = mkdtempSync(join(tmpdir(), "purple-code-"));
+  const file = join(dir, "app.asar");
+  writeFileSync(file, "the app's code");
+  const r = JSON.parse(integrityReport(process.execPath, file));
+  assert.equal(r.code, createHash("sha256").update("the app's code").digest("hex"));
+  assert.equal(r.sha256.length, 64);
+  assert.equal(JSON.parse(integrityReport(process.execPath, undefined)).code, undefined);
+  rmSync(dir, { recursive: true, force: true });
+});
+test("verify re-checks offline every time and refreshes a stale reply quietly", async () => {
+  const f = V.features;
+  const store = new MemoryStore();
+  store.write(JSON.stringify({ v: 1, license_key: "K", instance_id: "inst-1", payload: f.payload, signature: f.signature, latest_seen: null, beta: false, beta_allowed: null }));
+  const calls = [];
+  const fetchFn = async (url, init) => { calls.push({ url, body: JSON.parse(init.body) }); throw new Error("offline"); };
+  let now = "2026-12-01T13:00:00Z";
+  const p = new Purple({ productId: "prod_test", publicKeys: [f.public_key], appVersion: "1.0.0", store, machineId: "abc-123", now: () => new Date(now), fetch: fetchFn, integrityCheck: false, vmCheck: false });
+  assert.equal(p.verify(), true);
+  assert.equal(p.verify(f.has[0]), true);
+  assert.equal(p.verify(f.has_not[0]), false);
+  assert.equal(calls.length, 0, "a fresh reply needs no network");
+  now = "2026-12-05T00:00:00Z";
+  assert.equal(p.verify(), true);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(calls.length, 1, "a reply older than a day starts one quiet check");
+  assert.equal(calls[0].body.count_launch, "false");
+  p.verify();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(calls.length, 1, "at most one quiet check an hour");
+  const s = JSON.parse(store.read()); s.payload = V.signature.tampered_payload; store.write(JSON.stringify(s));
+  assert.equal(p.verify(), false, "a changed saved reply fails at once");
 });
 test("shared vector: virtual machines", () => {
   for (const c of V.vm.cases) assert.equal(vmClassify(c.vendor, c.product, c.hypervisor), c.vm, JSON.stringify(c));

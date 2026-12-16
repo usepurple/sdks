@@ -2,7 +2,10 @@ package purple
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -12,6 +15,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -50,6 +54,13 @@ type vectors struct {
 			VM         string `json:"vm"`
 		} `json:"cases"`
 	} `json:"vm"`
+	Nonce struct {
+		signedVector
+		License        map[string]any `json:"license"`
+		Nonce          string         `json:"nonce"`
+		Feature        string         `json:"feature"`
+		MissingFeature string         `json:"missing_feature"`
+	} `json:"nonce"`
 	Versions struct {
 		Cases []struct {
 			A      string `json:"a"`
@@ -184,6 +195,125 @@ func TestFeatures(t *testing.T) {
 	}
 	if mk(t, "prod_other", v.Features.PublicKey, store, "abc-123", "2026-12-05T00:00:00Z").HasFeature("export_pdf") {
 		t.Error("no features when the license isn't valid")
+	}
+}
+
+func TestCheckFeatureNeedsItsNonce(t *testing.T) {
+	v := load(t)
+	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
+	keys := []string{v.Nonce.PublicKey, v.Features.PublicKey, base64.StdEncoding.EncodeToString(pub)}
+	if decode(v.Nonce.Payload).str("nonce") != v.Nonce.Nonce {
+		t.Fatal("vector nonce")
+	}
+	var bodies []map[string]any
+	reply := func(w http.ResponseWriter, body map[string]any) {}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var b map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&b)
+		b["path"] = r.URL.Path
+		bodies = append(bodies, b)
+		reply(w, b)
+	}))
+	defer srv.Close()
+	client := func() *Client {
+		store := &MemoryStore{}
+		_ = store.Write(savedState(v.Features.signedVector))
+		c, err := New(Options{ProductID: "prod_test", PublicKeys: keys, AppVersion: "1.0.0", Store: store, MachineID: "abc-123", Now: at("2026-12-05T00:00:00Z"), APIBase: srv.URL, DisableHeartbeat: true, DisableIntegrityCheck: true, DisableVMCheck: true, Proxy: "none"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	ctx := context.Background()
+	reply = func(w http.ResponseWriter, b map[string]any) {
+		lic := map[string]any{}
+		for k, x := range v.Nonce.License {
+			lic[k] = x
+		}
+		lic["nonce"] = b["nonce"]
+		raw, _ := json.Marshal(lic)
+		payload := base64.RawURLEncoding.EncodeToString(raw)
+		sig := base64.RawURLEncoding.EncodeToString(ed25519.Sign(priv, []byte(payload)))
+		_ = json.NewEncoder(w).Encode(map[string]any{"valid": true, "purple": map[string]string{"payload": payload, "signature": sig}})
+	}
+	c := client()
+	if !c.CheckFeature(ctx, v.Nonce.Feature) {
+		t.Error("a reply with its own nonce counts")
+	}
+	if c.CheckFeature(ctx, v.Nonce.MissingFeature) {
+		t.Error("a feature the key doesn't have")
+	}
+	if bodies[0]["path"] != "/v1/licenses/validate" || bodies[0]["feature"] != v.Nonce.Feature || bodies[0]["count_launch"] != "false" || bodies[0]["nonce"] == bodies[1]["nonce"] {
+		t.Errorf("request: %v", bodies[0])
+	}
+	reply = func(w http.ResponseWriter, b map[string]any) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"valid": true, "purple": map[string]string{"payload": v.Nonce.Payload, "signature": v.Nonce.Signature}})
+	}
+	if client().CheckFeature(ctx, v.Nonce.Feature) {
+		t.Error("a reply with another nonce never counts")
+	}
+	reply = func(w http.ResponseWriter, b map[string]any) {
+		w.WriteHeader(404)
+		_, _ = w.Write([]byte(`{"valid":false,"error":"Key not found.","error_code":"not_found"}`))
+	}
+	if client().CheckFeature(ctx, v.Nonce.Feature) {
+		t.Error("a key that's gone")
+	}
+	reply = func(w http.ResponseWriter, b map[string]any) { w.WriteHeader(503) }
+	if !client().CheckFeature(ctx, v.Nonce.Feature) {
+		t.Error("offline, the saved reply decides")
+	}
+}
+
+func TestVerify(t *testing.T) {
+	v := load(t)
+	var mu sync.Mutex
+	var hits []map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var b map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&b)
+		mu.Lock()
+		hits = append(hits, b)
+		mu.Unlock()
+		w.WriteHeader(503)
+	}))
+	defer srv.Close()
+	store := &MemoryStore{}
+	_ = store.Write(savedState(v.Features.signedVector))
+	now := at("2026-12-01T13:00:00Z")()
+	c, err := New(Options{ProductID: "prod_test", PublicKeys: []string{v.Features.PublicKey}, AppVersion: "1.0.0", Store: store, MachineID: "abc-123", Now: func() time.Time { return now }, APIBase: srv.URL, DisableHeartbeat: true, DisableIntegrityCheck: true, DisableVMCheck: true, Proxy: "none"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := func() int { mu.Lock(); defer mu.Unlock(); return len(hits) }
+	if !c.Verify() || !c.Verify(v.Features.Has[0]) || c.Verify(v.Features.HasNot[0]) {
+		t.Error("offline answers")
+	}
+	time.Sleep(50 * time.Millisecond)
+	if count() != 0 {
+		t.Error("a fresh reply needs no network")
+	}
+	now = at("2026-12-05T00:00:00Z")()
+	if !c.Verify() {
+		t.Error("still valid offline")
+	}
+	for i := 0; i < 100 && count() == 0; i++ {
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(50 * time.Millisecond)
+	c.Verify()
+	time.Sleep(50 * time.Millisecond)
+	if count() != 1 || hits[0]["count_launch"] != "false" {
+		t.Errorf("one quiet check: %v", hits)
+	}
+	var s map[string]any
+	text, _ := store.Read()
+	_ = json.Unmarshal([]byte(text), &s)
+	s["payload"] = v.Signature.TamperedPayload
+	raw, _ := json.Marshal(s)
+	_ = store.Write(string(raw))
+	if c.Verify() {
+		t.Error("a changed saved reply fails at once")
 	}
 }
 

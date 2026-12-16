@@ -24,6 +24,7 @@ final class Client {
 	private $http;
 	private $now;
 	private $device = null;
+	private $extra = array();
 
 	public function __construct( array $options, Store $store, callable $http, $now = null ) {
 		foreach ( array( 'product_id', 'public_keys', 'app_version', 'machine_id' ) as $required ) {
@@ -257,6 +258,7 @@ final class Client {
 		}
 		if ( 'deactivate' !== $kind ) {
 			$body['device_secret'] = $this->device_secret( $saved );
+			$body                  = array_merge( $body, $this->extra );
 		}
 		$reply = $this->post( '/v1/licenses/' . $kind, $body );
 		return is_array( $reply ) && isset( $reply['status'], $reply['json'] ) && is_array( $reply['json'] ) ? $reply : null;
@@ -388,7 +390,7 @@ final class Client {
 				'fingerprint'   => $this->device_id(),
 				'instance_name' => $this->instance_name,
 				'app_version'   => $this->app_version,
-			)
+			) + array_intersect_key( $this->extra, array_flip( array( 'nonce', 'feature' ) ) )
 		);
 		if ( ! is_array( $reply ) || ! isset( $reply['json'] ) || ! is_array( $reply['json'] ) ) {
 			return $saved['trial'] ? $this->status() : $this->state( $saved, false, 'server', null, true, self::UNREACHABLE );
@@ -518,6 +520,40 @@ final class Client {
 
 	public function has_feature( $code ) {
 		return in_array( (string) $code, $this->features(), true );
+	}
+
+	private static function has_code( array $state, $code ) {
+		return $state['valid'] && isset( $state['license']['features'] ) && is_array( $state['license']['features'] ) && in_array( (string) $code, $state['license']['features'], true );
+	}
+
+	public function check_feature( $code ) {
+		$code = (string) $code;
+		if ( '' === $code ) {
+			return false;
+		}
+		$nonce       = self::b64url( random_bytes( 18 ) );
+		$this->extra = array(
+			'feature'      => $code,
+			'nonce'        => $nonce,
+			'count_launch' => 'false',
+		);
+		try {
+			$state = $this->check();
+		} finally {
+			$this->extra = array();
+		}
+		if ( ! self::has_code( $state, $code ) ) {
+			return false;
+		}
+		return ! empty( $state['offline'] ) || ( isset( $state['license']['nonce'] ) && $state['license']['nonce'] === $nonce );
+	}
+
+	public function verify( $feature = null ) {
+		$state = $this->status();
+		if ( ! $state['valid'] ) {
+			return false;
+		}
+		return null === $feature || self::has_code( $state, $feature );
 	}
 
 	public function bundle() {

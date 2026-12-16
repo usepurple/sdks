@@ -296,17 +296,20 @@ type Options struct {
 }
 
 type Client struct {
-	o         Options
-	store     Store
-	http      *http.Client
-	now       func() time.Time
-	gate      sync.Mutex
-	device    string
-	deviceMu  sync.Once
-	timerMu   sync.Mutex
-	timer     *time.Timer
-	lastValid *bool
-	closed    bool
+	o           Options
+	store       Store
+	http        *http.Client
+	now         func() time.Time
+	gate        sync.Mutex
+	device      string
+	deviceMu    sync.Once
+	timerMu     sync.Mutex
+	timer       *time.Timer
+	lastValid   *bool
+	closed      bool
+	refreshMu   sync.Mutex
+	refreshing  bool
+	lastRefresh time.Time
 }
 
 func New(o Options) (*Client, error) {
@@ -705,6 +708,78 @@ func (c *Client) HasFeature(code string) bool {
 	return false
 }
 
+func hasCode(st LicenseState, code string) bool {
+	if !st.Valid || st.License == nil {
+		return false
+	}
+	for _, f := range st.License.Features() {
+		if f == code {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *Client) CheckFeature(ctx context.Context, code string) bool {
+	if code == "" {
+		return false
+	}
+	b := make([]byte, 18)
+	if _, err := rand.Read(b); err != nil {
+		return false
+	}
+	nonce := base64.RawURLEncoding.EncodeToString(b)
+	st := c.checkOnce(ctx, map[string]string{"feature": code, "nonce": nonce, "count_launch": "false"})
+	if !hasCode(st, code) {
+		return false
+	}
+	return st.Offline || st.License.str("nonce") == nonce
+}
+
+func (c *Client) Verify(feature ...string) bool {
+	st := c.Status()
+	c.refreshIfStale(st)
+	if !st.Valid {
+		return false
+	}
+	for _, f := range feature {
+		if !hasCode(st, f) {
+			return false
+		}
+	}
+	return true
+}
+
+func (c *Client) refreshIfStale(st LicenseState) {
+	if st.LicenseKey == "" && !(st.License != nil && st.License.Trial()) {
+		return
+	}
+	now := c.now()
+	if st.License != nil {
+		if ca := st.License.CheckedAt(); ca != nil && now.Sub(*ca) < 24*time.Hour {
+			return
+		}
+	}
+	c.refreshMu.Lock()
+	if c.refreshing || (!c.lastRefresh.IsZero() && now.Sub(c.lastRefresh) < time.Hour) {
+		c.refreshMu.Unlock()
+		return
+	}
+	c.refreshing, c.lastRefresh = true, now
+	c.refreshMu.Unlock()
+	go func() {
+		defer func() {
+			_ = recover()
+			c.refreshMu.Lock()
+			c.refreshing = false
+			c.refreshMu.Unlock()
+		}()
+		ctx, cancel := context.WithTimeout(context.Background(), c.o.Timeout*3)
+		defer cancel()
+		c.checkOnce(ctx, map[string]string{"count_launch": "false"})
+	}()
+}
+
 func (c *Client) Usage() Usage {
 	lic := c.Status().License
 	if lic == nil {
@@ -844,7 +919,7 @@ func (c *Client) postJSON(ctx context.Context, path string, body map[string]any)
 	return c.send(ctx, path, "application/json", b)
 }
 
-func (c *Client) call(ctx context.Context, kind string, s saved, amount int64) reply {
+func (c *Client) call(ctx context.Context, kind string, s saved, amount int64, extra ...map[string]string) reply {
 	body := map[string]any{"license_key": s.LicenseKey, "product_id": c.o.ProductID, "app_version": c.o.AppVersion}
 	if c.o.AppReleasedAt != "" {
 		body["app_released_at"] = c.o.AppReleasedAt
@@ -871,18 +946,35 @@ func (c *Client) call(ctx context.Context, kind string, s saved, amount int64) r
 	if kind == "use" {
 		body["amount"] = strconv.FormatInt(amount, 10)
 	}
+	for _, e := range extra {
+		for k, v := range e {
+			body[k] = v
+		}
+	}
 	return c.postJSON(ctx, "/v1/licenses/"+kind, body)
 }
 
 func (c *Client) StartTrial(ctx context.Context) LicenseState {
+	return c.startTrial(ctx, nil)
+}
+
+func (c *Client) startTrial(ctx context.Context, extra map[string]string) LicenseState {
 	s := c.load()
 	if s.LicenseKey != "" {
+		if extra != nil {
+			return c.checkOnce(ctx, extra)
+		}
 		return c.Check(ctx)
 	}
 	trialBody := map[string]any{"product_id": c.o.ProductID, "fingerprint": c.DeviceID(), "instance_name": c.deviceName(), "app_version": c.o.AppVersion}
 	if !c.o.DisableVMCheck {
 		if vm := VMReport(); vm != "" {
 			trialBody["vm"] = vm
+		}
+	}
+	for _, k := range []string{"nonce", "feature"} {
+		if v := extra[k]; v != "" {
+			trialBody[k] = v
 		}
 	}
 	r := c.postJSON(ctx, "/v1/trials/start", trialBody)
@@ -911,13 +1003,13 @@ func (c *Client) StartTrial(ctx context.Context) LicenseState {
 }
 
 func (c *Client) Activate(ctx context.Context, licenseKey string) LicenseState {
-	return c.afterCheck(c.activateOnce(ctx, licenseKey), false)
+	return c.afterCheck(c.activateOnce(ctx, licenseKey, nil), false)
 }
 
-func (c *Client) activateOnce(ctx context.Context, licenseKey string) LicenseState {
+func (c *Client) activateOnce(ctx context.Context, licenseKey string, extra map[string]string) LicenseState {
 	prev := c.load()
 	s := saved{LicenseKey: strings.TrimSpace(licenseKey), LatestSeen: prev.LatestSeen, Beta: prev.Beta, BetaAllowed: prev.BetaAllowed}
-	r := c.call(ctx, "activate", s, 0)
+	r := c.call(ctx, "activate", s, 0, extra)
 	if r.status == 0 {
 		return no(s, ReasonServer, true, unreachable, nil)
 	}
@@ -963,28 +1055,28 @@ func (c *Client) activateOnce(ctx context.Context, licenseKey string) LicenseSta
 }
 
 func (c *Client) Check(ctx context.Context) LicenseState {
-	return c.afterCheck(c.checkOnce(ctx), false)
+	return c.afterCheck(c.checkOnce(ctx, nil), false)
 }
 
-func (c *Client) checkOnce(ctx context.Context) LicenseState {
+func (c *Client) checkOnce(ctx context.Context, extra map[string]string) LicenseState {
 	s := c.load()
 	if managed := c.ManagedKey(); managed != "" && managed != s.LicenseKey {
-		r := c.activateOnce(ctx, managed)
+		r := c.activateOnce(ctx, managed, extra)
 		if r.Valid || s.LicenseKey == "" {
 			return r
 		}
 		s = c.load()
 	}
 	if s.LicenseKey == "" && s.Trial {
-		return c.StartTrial(ctx)
+		return c.startTrial(ctx, extra)
 	}
 	if s.LicenseKey != "" && s.InstanceID == "" && s.Floating {
-		return c.activateOnce(ctx, s.LicenseKey)
+		return c.activateOnce(ctx, s.LicenseKey, extra)
 	}
 	if s.LicenseKey == "" || s.InstanceID == "" {
 		return c.Status()
 	}
-	r := c.call(ctx, "validate", s, 0)
+	r := c.call(ctx, "validate", s, 0, extra)
 	if r.status == 0 || r.status >= 500 {
 		return c.Status()
 	}
@@ -999,7 +1091,7 @@ func (c *Client) checkOnce(ctx context.Context) LicenseState {
 	code := r.str("error_code")
 	instanceGone := code == "instance_not_found" || (code == "" && strings.Contains(msg, "instance"))
 	if wasFloating && r.status == 404 && instanceGone {
-		return c.activateOnce(ctx, s.LicenseKey)
+		return c.activateOnce(ctx, s.LicenseKey, extra)
 	}
 	if code == "no_seats" {
 		var lic *SignedLicense
@@ -1077,7 +1169,7 @@ func (c *Client) afterCheck(state LicenseState, automatic bool) LicenseState {
 			c.timer = time.AfterFunc(time.Duration(every)*time.Second, func() {
 				ctx, cancel := context.WithTimeout(context.Background(), c.o.Timeout*3)
 				defer cancel()
-				c.afterCheck(c.checkOnce(ctx), true)
+				c.afterCheck(c.checkOnce(ctx, nil), true)
 			})
 		}
 		c.timerMu.Unlock()

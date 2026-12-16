@@ -40,6 +40,28 @@ public final class PurpleTest {
         return b;
     }
 
+    @SuppressWarnings("unchecked")
+    private static String json(Object o) {
+        if (o == null) return "null";
+        if (o instanceof String) return Json.quote((String) o);
+        if (o instanceof Boolean) return o.toString();
+        if (o instanceof Number) {
+            double d = ((Number) o).doubleValue();
+            return d == Math.rint(d) ? Long.toString((long) d) : Double.toString(d);
+        }
+        if (o instanceof List) {
+            StringBuilder b = new StringBuilder("[");
+            for (Object x : (List<Object>) o) { if (b.length() > 1) b.append(','); b.append(json(x)); }
+            return b.append(']').toString();
+        }
+        StringBuilder b = new StringBuilder("{");
+        for (Map.Entry<String, Object> e : ((Map<String, Object>) o).entrySet()) {
+            if (b.length() > 1) b.append(',');
+            b.append(Json.quote(e.getKey())).append(':').append(json(e.getValue()));
+        }
+        return b.append('}').toString();
+    }
+
     private static String read(File f) throws IOException { return new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8); }
 
     private static String saved(Map<String, Object> m) {
@@ -242,6 +264,113 @@ public final class PurpleTest {
             check(s(m, "plaintext").equals(PurpleClient.openSealed(s(m, "device_secret"), s(m, "instance_id"), s(sv, "nonce"), s(sv, "data"))), "protected vector opens");
             check(PurpleClient.openSealed(s(m, "device_secret"), "another-instance", s(sv, "nonce"), s(sv, "data")) == null, "another instance can't open it");
             check(PurpleClient.openSealed(s(m, "device_secret"), s(m, "instance_id"), s(sv, "nonce"), "AAAA" + s(sv, "data").substring(4)) == null, "a changed byte is refused");
+        }
+
+        {
+            Map<String, Object> n = obj(v, "nonce");
+            Map<String, Object> f = obj(v, "features");
+            check(PurpleClient.verifySignature(s(n, "payload"), s(n, "signature"), Arrays.asList(s(n, "public_key"))), "nonce vector signature");
+            TestSigner rfc = new TestSigner(hex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"));
+            check(Arrays.equals(rfc.publicKey, hex("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a")), "test signer makes the RFC 8032 public key");
+            check(Arrays.equals(rfc.sign(new byte[0]), hex("e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b")), "test signer makes the RFC 8032 signature");
+            byte[] seed = new byte[32];
+            new java.security.SecureRandom().nextBytes(seed);
+            TestSigner kp = new TestSigner(seed);
+            String ownKey = java.util.Base64.getEncoder().encodeToString(kp.publicKey);
+            Map<String, Object> lic = obj(n, "license");
+            List<Object> seen = new ArrayList<>();
+            String[] mode = {"echo"};
+            HttpServer fake = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+            fake.createContext("/", ex -> {
+                byte[] in = ex.getRequestBody().readAllBytes();
+                Object body;
+                try { body = Json.parse(new String(in, StandardCharsets.UTF_8)); } catch (Exception e) { body = null; }
+                seen.add(body);
+                String text;
+                int status = 200;
+                if (mode[0].equals("gone")) {
+                    status = 404;
+                    text = "{\"valid\":false,\"error\":\"Key not found.\",\"error_code\":\"not_found\"}";
+                } else if (mode[0].equals("replay")) {
+                    text = "{\"valid\":true,\"purple\":{\"payload\":\"" + s(n, "payload") + "\",\"signature\":\"" + s(n, "signature") + "\"}}";
+                } else {
+                    @SuppressWarnings("unchecked") Map<String, Object> asked = (Map<String, Object>) body;
+                    StringBuilder j = new StringBuilder("{");
+                    for (Map.Entry<String, Object> e : lic.entrySet()) {
+                        if (e.getKey().equals("nonce")) continue;
+                        if (j.length() > 1) j.append(',');
+                        j.append(Json.quote(e.getKey())).append(':').append(json(e.getValue()));
+                    }
+                    j.append(",\"nonce\":").append(Json.quote(s(asked, "nonce"))).append('}');
+                    String payload = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(j.toString().getBytes(StandardCharsets.UTF_8));
+                    String sg = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(kp.sign(payload.getBytes(StandardCharsets.US_ASCII)));
+                    text = "{\"valid\":true,\"purple\":{\"payload\":\"" + payload + "\",\"signature\":\"" + sg + "\"}}";
+                }
+                byte[] out = text.getBytes(StandardCharsets.UTF_8);
+                ex.getResponseHeaders().set("Content-Type", "application/json");
+                ex.sendResponseHeaders(status, out.length);
+                try (OutputStream o = ex.getResponseBody()) { o.write(out); }
+            });
+            fake.start();
+            String api = "http://127.0.0.1:" + fake.getAddress().getPort();
+            String feature = s(n, "feature");
+            String missing = s(n, "missing_feature");
+            for (String m : new String[] {"echo", "replay", "gone", "offline"}) {
+                mode[0] = m;
+                MemoryStore store = new MemoryStore();
+                store.write(saved(f));
+                try (PurpleClient p = new PurpleClient(new PurpleOptions().productId("prod_test").publicKeys(s(n, "public_key"), s(f, "public_key"), ownKey).appVersion("1.0.0")
+                        .store(store).machineId("abc-123").now(() -> Instant.parse("2026-12-05T00:00:00Z")).proxy("none").heartbeat(false).integrityCheck(false).vmCheck(false)
+                        .apiBase(m.equals("offline") ? "http://127.0.0.1:9" : api))) {
+                    boolean has = p.checkFeature(feature);
+                    boolean hasNot = p.checkFeature(missing);
+                    boolean want = m.equals("echo") || m.equals("offline");
+                    check(has == want && !hasNot, "checkFeature " + m + " gave " + has + " and " + hasNot);
+                }
+            }
+            @SuppressWarnings("unchecked") Map<String, Object> first = (Map<String, Object>) seen.get(0);
+            @SuppressWarnings("unchecked") Map<String, Object> second = (Map<String, Object>) seen.get(1);
+            check(feature.equals(s(first, "feature")) && "false".equals(s(first, "count_launch")) && s(first, "nonce") != null && !s(first, "nonce").equals(s(second, "nonce")), "checkFeature sends a fresh nonce");
+            fake.stop(0);
+        }
+        {
+            Map<String, Object> f = obj(v, "features");
+            List<Object> seen = new ArrayList<>();
+            HttpServer fake = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+            fake.createContext("/", ex -> {
+                seen.add(new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+                ex.sendResponseHeaders(503, -1);
+                ex.close();
+            });
+            fake.start();
+            Instant[] clock = {Instant.parse("2026-12-01T13:00:00Z")};
+            MemoryStore store = new MemoryStore();
+            store.write(saved(f));
+            @SuppressWarnings("unchecked") List<Object> has = (List<Object>) f.get("has");
+            @SuppressWarnings("unchecked") List<Object> hasNot = (List<Object>) f.get("has_not");
+            try (PurpleClient p = new PurpleClient(new PurpleOptions().productId("prod_test").publicKeys(s(f, "public_key")).appVersion("1.0.0").store(store).machineId("abc-123")
+                    .now(() -> clock[0]).proxy("none").heartbeat(false).integrityCheck(false).vmCheck(false).apiBase("http://127.0.0.1:" + fake.getAddress().getPort()))) {
+                check(p.verify() && p.verify((String) has.get(0)) && !p.verify((String) hasNot.get(0)), "verify answers offline");
+                Thread.sleep(100);
+                check(seen.isEmpty(), "a fresh reply starts no background check");
+                clock[0] = Instant.parse("2026-12-05T00:00:00Z");
+                check(p.verify(), "verify still valid after a day");
+                for (int i = 0; i < 100 && seen.isEmpty(); i++) Thread.sleep(20);
+                Thread.sleep(200);
+                p.verify();
+                Thread.sleep(100);
+                check(seen.size() == 1 && ((String) seen.get(0)).contains("\"count_launch\":\"false\""), "one quiet background check, got " + seen.size());
+                store.write(saved(f).replace(s(f, "payload"), s(obj(v, "signature"), "tampered_payload")));
+                check(!p.verify(), "verify refuses a changed saved reply");
+            }
+            fake.stop(0);
+        }
+        {
+            File jar = File.createTempFile("purple-code", ".jar");
+            Files.write(jar.toPath(), "app code".getBytes(StandardCharsets.UTF_8));
+            String rep = PurpleClient.integrityReport(jar.getAbsolutePath());
+            check(rep != null && rep.endsWith(",\"code\":\"58b4a8c08a3c3143ea106169da90122780328604ad1447a1a56d773103425768\"}"), "integrity report carries the code checksum");
+            jar.delete();
         }
 
         if (args.length > 1 && new File(args[1]).isFile()) live(Json.parse(read(new File(args[1]))));

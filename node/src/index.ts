@@ -89,6 +89,7 @@ export interface SignedLicense {
   lease_expires_at?: string | null;
   heartbeat_seconds?: number | null;
   bundle?: { id: string; name: string; tier_id: string; tier: string } | null;
+  nonce?: string;
   [extra: string]: unknown;
 }
 
@@ -216,6 +217,7 @@ export interface PurpleOptions {
    * signed it (macOS code signing, Windows Authenticode), with the SHA-256 of the app's file. Default true.
    */
   integrityCheck?: boolean;
+  codeFile?: string;
   vmCheck?: boolean;
   /** Mac: the app's bundle ID, whose managed preferences (a configuration profile) can set LicenseKey. */
   bundleId?: string;
@@ -314,13 +316,25 @@ export function verifySignature(payload: string, signature: string, publicKeys: 
 }
 
 let integrityMemo: string | null | undefined;
+let integrityMemoCode: string | undefined;
+
+function sha256File(path: string): string | null {
+  try { return createHash("sha256").update(readFileSync(path)).digest("hex"); } catch { return null; }
+}
+
+export function defaultCodeFile(): string | undefined {
+  const res = (process as { resourcesPath?: string }).resourcesPath;
+  if (!process.versions.electron || !res) return undefined;
+  const asar = join(res, "app.asar");
+  return existsSync(asar) ? asar : undefined;
+}
 
 /**
  * Tamper checks: this app's own code signature, as one short JSON string (worked out once per run).
  * {"os","signed","signer","sha256"}: signed is null when it can't be told (Linux, or the system tool is missing).
  */
-export function integrityReport(exePath: string = process.execPath): string | null {
-  if (integrityMemo !== undefined && exePath === process.execPath) return integrityMemo;
+export function integrityReport(exePath: string = process.execPath, codeFile: string | undefined = defaultCodeFile()): string | null {
+  if (integrityMemo !== undefined && exePath === process.execPath && integrityMemoCode === codeFile) return integrityMemo;
   let signed: boolean | null = null, signer: string | null = null, sha256: string | null = null;
   const os = osPlatform();
   try {
@@ -342,13 +356,10 @@ export function integrityReport(exePath: string = process.execPath): string | nu
       signer = signed && subject ? (/CN=("[^"]+"|[^,]+)/.exec(subject)?.[1]?.replace(/^"|"$/g, "").trim() ?? null) : null;
     }
   } catch { signed = null; signer = null; }
-  try {
-    const h = createHash("sha256");
-    h.update(readFileSync(exePath));
-    sha256 = h.digest("hex");
-  } catch { /* unreadable: no hash */ }
-  const out = JSON.stringify({ v: 1, os, signed, signer, sha256 });
-  if (exePath === process.execPath) integrityMemo = out;
+  sha256 = sha256File(exePath);
+  const code = codeFile ? sha256File(codeFile) : null;
+  const out = JSON.stringify(code ? { v: 1, os, signed, signer, sha256, code } : { v: 1, os, signed, signer, sha256 });
+  if (exePath === process.execPath) { integrityMemo = out; integrityMemoCode = codeFile; }
   return out;
 }
 
@@ -615,7 +626,7 @@ export class Purple {
     if (kind === "activate") { body.instance_name = this.options.deviceName; body.fingerprint = this.deviceId(); }
     else body.instance_id = s.instance_id ?? "";
     if (kind !== "deactivate") body.device_secret = this.deviceSecret(s);
-    if (kind !== "deactivate" && this.options.integrityCheck !== false) { const r = integrityReport(); if (r) body.integrity = r; }
+    if (kind !== "deactivate" && this.options.integrityCheck !== false) { const r = integrityReport(process.execPath, this.options.codeFile ?? defaultCodeFile()); if (r) body.integrity = r; }
     if (kind !== "deactivate" && this.options.vmCheck !== false) { const vm = vmReport(); if (vm) body.vm = vm; }
     Object.assign(body, extra);
     try { return { ...(await this.post(`/v1/licenses/${kind}`, body)) }; }
@@ -627,12 +638,12 @@ export class Purple {
     return this.afterCheck(await this.activateOnce(licenseKey));
   }
 
-  private async activateOnce(licenseKey: string): Promise<LicenseState> {
+  private async activateOnce(licenseKey: string, extra: Record<string, string> = {}): Promise<LicenseState> {
     const key = licenseKey.trim();
     const s = this.load();
     const prev = { ...s };
     s.license_key = key;
-    const r = await this.call("activate", s);
+    const r = await this.call("activate", s, extra);
     if (r.unreachable) return { valid: false, reason: "server", message: "Couldn't reach the license server. Check your internet connection and try again.", offline: true, license: null, validUntil: null, licenseKey: key, registrationUrl: null };
     const j = r.json!;
     const block = j.purple as { payload?: string; signature?: string } | undefined;
@@ -688,12 +699,18 @@ export class Purple {
    * `license.expires_at`. When the person enters a key, activate() replaces the trial. check() refreshes a trial too.
    */
   async startTrial(): Promise<LicenseState> {
+    return this.trialOnce();
+  }
+
+  private async trialOnce(extra: Record<string, string> = {}): Promise<LicenseState> {
     const s = this.load();
-    if (s.license_key) return this.check();
+    if (s.license_key) return extra.nonce ? this.checkOnce(extra) : this.check();
     let r: { status: number; json: Record<string, unknown> };
     const trialBody: Record<string, string> = { product_id: this.options.productId, fingerprint: this.deviceId(), instance_name: this.options.deviceName, app_version: this.options.appVersion };
     const vm = this.options.vmCheck !== false ? vmReport() : null;
     if (vm) trialBody.vm = vm;
+    if (extra.nonce) trialBody.nonce = extra.nonce;
+    if (extra.feature) trialBody.feature = extra.feature;
     try { r = await this.post("/v1/trials/start", trialBody); }
     catch { return s.trial ? this.status() : { valid: false, reason: "server", message: "Couldn't reach the license server. Check your internet connection and try again.", offline: true, license: null, validUntil: null, licenseKey: null, registrationUrl: null }; }
     const block = r.json.purple as { payload?: string; signature?: string } | undefined;
@@ -714,27 +731,27 @@ export class Purple {
     return this.afterCheck(await this.checkOnce());
   }
 
-  private async checkOnce(): Promise<LicenseState> {
+  private async checkOnce(extra: Record<string, string> = {}): Promise<LicenseState> {
     let s = this.load();
     // Business deployment: a key IT set wins, and is activated silently the first time it's seen. If it doesn't work,
     // the key the app already has carries on.
     const managed = this.managedKey();
     if (managed && managed !== s.license_key) {
-      const r = await this.activateOnce(managed);
+      const r = await this.activateOnce(managed, extra);
       if (r.valid || !s.license_key) return r;
       s = this.load();
     }
-    if (!s.license_key && s.trial) return this.startTrial();
+    if (!s.license_key && s.trial) return this.trialOnce(extra);
     if (!s.license_key) return this.status();
-    if (!s.instance_id) return s.floating ? this.activateOnce(s.license_key) : this.status();
-    const r = await this.call("validate", s);
+    if (!s.instance_id) return s.floating ? this.activateOnce(s.license_key, extra) : this.status();
+    const r = await this.call("validate", s, extra);
     if (r.unreachable || (r.status !== undefined && r.status >= 500)) return this.status();
     const j = r.json!;
     const block = j.purple as { payload?: string; signature?: string } | undefined;
     const message = (j.error as string | null) ?? null;
     const wasFloating = s.floating === true || (s.payload ? decodePayload(s.payload)?.floating === true : false);
     // Floating: this copy's seat was freed (by the buyer, or after it stopped checking in and another copy took it). Take one again.
-    if (wasFloating && r.status === 404 && (j.error_code === "instance_not_found" || (!j.error_code && message?.includes("instance")))) return this.activateOnce(s.license_key);
+    if (wasFloating && r.status === 404 && (j.error_code === "instance_not_found" || (!j.error_code && message?.includes("instance")))) return this.activateOnce(s.license_key, extra);
     const code = (j.error_code as ErrorCode | undefined) ?? null;
     if (r.status === 404) {
       // The key or this device's activation no longer exists (deleted, or deactivated from the dashboard).
@@ -750,6 +767,35 @@ export class Purple {
     const lic = verifySignature(block.payload, block.signature, this.options.publicKeys) ? decodePayload(block.payload) : null;
     if (lic && (lic.valid === true || KEPT_REFUSALS.includes(code ?? lic.error_code ?? ""))) this.save(next);
     return { ...this.judge(next, block.payload, block.signature, false, message), errorCode: code };
+  }
+
+  async checkFeature(code: string): Promise<boolean> {
+    if (!code) return false;
+    const nonce = randomBytes(18).toString("base64url");
+    const st = await this.checkOnce({ feature: code, nonce, count_launch: "false" });
+    const has = st.valid && Array.isArray(st.license?.features) && st.license!.features!.includes(code);
+    if (st.offline) return has;
+    return has && st.license?.nonce === nonce;
+  }
+
+  verify(feature?: string): boolean {
+    const st = this.status();
+    this.refreshIfStale(st);
+    if (!st.valid) return false;
+    return feature ? Array.isArray(st.license?.features) && st.license!.features!.includes(feature) : true;
+  }
+
+  private refreshing = false;
+  private lastRefresh = 0;
+
+  private refreshIfStale(st: LicenseState) {
+    if (this.refreshing || (!st.licenseKey && !st.license?.trial)) return;
+    const now = this.now().getTime();
+    const checked = Date.parse(st.license?.checked_at ?? "") || 0;
+    if (now - checked < DAY || now - this.lastRefresh < DAY / 24) return;
+    this.refreshing = true;
+    this.lastRefresh = now;
+    void this.checkOnce({ count_launch: "false" }).catch(() => undefined).finally(() => { this.refreshing = false; });
   }
 
   /** Floating keys: keep checking in while the seat is held, and tell the app when the answer changes. */

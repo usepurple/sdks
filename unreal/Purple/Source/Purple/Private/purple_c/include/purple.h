@@ -204,6 +204,8 @@ const char *purple_device_id(purple_t *p);
 long purple_protected_value(purple_t *p, const char *name, char *out, size_t cap);
 long purple_protected_values(purple_t *p, char *out, size_t cap);
 int purple_has_feature(const purple_state *s, const char *code);
+int purple_check_feature(purple_t *p, const char *code);
+int purple_verify(purple_t *p, const char *feature);
 long purple_features(const purple_state *s, char *out, size_t cap);
 purple_usage purple_usage_of(const purple_state *s);
 purple_usage purple_record_usage(purple_t *p, long amount);

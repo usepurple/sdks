@@ -37,12 +37,14 @@ lifecycleScope.launch {
   customer page.
 - The key and the last signed reply are kept in the app's no-backup folder, so a backup restored on another device
   doesn't bring the activation with it.
-- The tamper check sends a hash of your installed APK.
+- The tamper check sends a hash of your installed APK. That hash is what you register as an official build when
+  "Only official builds" is on, so a rebuilt or re-signed APK counts as modified.
 - The virtual machine check recognizes the Android emulator, so a tier or key can refuse it (reason `vm_limit`).
 - Business deployment by IT, which reads the key from the computer's settings, doesn't apply on Android and is off.
 
 Calls block and must not run on the main thread: use `Dispatchers.IO`, an `ExecutorService` or a `WorkManager` job.
-Everything else is in the [Java and Kotlin README](../java/): features per tier, usage-based licenses, protected
+Everything else is in the [Java and Kotlin README](../java/): features per tier, checks at the moment a feature is used
+(`checkFeature`), checks in many places (`verify`), usage-based licenses, protected
 content, floating seats, trials and license files for devices that never go online.
 
 Updates: purple's releases are for Mac, Windows and Linux, so an Android app only sees files uploaded for any platform.

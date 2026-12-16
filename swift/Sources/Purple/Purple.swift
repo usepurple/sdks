@@ -261,6 +261,8 @@ public final class Purple: @unchecked Sendable {
     }
     private var cachedDevice: String?
     private var heartbeatTask: Task<Void, Never>?
+    private var refreshing = false
+    private var lastRefresh: Date?
     private var lastValid: Bool?
 
     /// Floating keys: check in automatically while the app runs. Default true. Turn it off to call check() yourself.
@@ -702,6 +704,48 @@ public final class Purple: @unchecked Sendable {
 
     public func hasFeature(_ code: String) -> Bool { features().contains(code) }
 
+    private static func hasCode(_ st: LicenseState, _ code: String) -> Bool {
+        st.valid && (st.license?.features.contains(code) ?? false)
+    }
+
+    public func checkFeature(_ code: String) async -> Bool {
+        guard !code.isEmpty else { return false }
+        var bytes = [UInt8](repeating: 0, count: 18)
+        guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else { return false }
+        let nonce = Data(bytes).base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+        let st = await checkOnce(extra: ["feature": code, "nonce": nonce, "count_launch": "false"])
+        guard Purple.hasCode(st, code) else { return false }
+        return st.offline || st.license?.raw["nonce"] as? String == nonce
+    }
+
+    public func verify(_ feature: String? = nil) -> Bool {
+        let st = status()
+        refreshIfStale(st)
+        guard st.valid else { return false }
+        guard let feature else { return true }
+        return Purple.hasCode(st, feature)
+    }
+
+    private func refreshIfStale(_ st: LicenseState) {
+        guard st.licenseKey != nil || st.license?.isTrial == true else { return }
+        let t = now()
+        if let c = st.license?.checkedAt, t.timeIntervalSince(c) < 24 * 3600 { return }
+        lock.lock()
+        if refreshing || (lastRefresh.map { t.timeIntervalSince($0) < 3600 } ?? false) { lock.unlock(); return }
+        refreshing = true
+        lastRefresh = t
+        lock.unlock()
+        Task.detached { [weak self] in
+            guard let self else { return }
+            _ = await self.checkOnce(extra: ["count_launch": "false"])
+            self.refreshDone()
+        }
+    }
+
+    private func refreshDone() {
+        lock.lock(); refreshing = false; lock.unlock()
+    }
+
     public func usage() -> Usage {
         let l = status().license
         return Usage(limit: l?.usageLimit, used: l?.usageUsed ?? 0, left: l?.usageLeft, resetsAt: l?.usageResetsAt)
@@ -769,16 +813,22 @@ public final class Purple: @unchecked Sendable {
 
     /// Start the free trial on this Mac, or pick up the one it already has: a reinstall gets the same trial and end date.
     /// Check `license?.isTrial` and `license?.expiresAt`. check() refreshes a saved trial; activate(_:) with a key replaces it.
-    public func startTrial() async -> LicenseState {
+    public func startTrial() async -> LicenseState { await startTrialOnce(extra: nil) }
+
+    private func startTrialOnce(extra: [String: String]?) async -> LicenseState {
         if let refused = refusedCopy() { return refused }
         let s = load()
-        if s.licenseKey != nil { return await check() }
+        if s.licenseKey != nil {
+            if let extra { return await checkOnce(extra: extra) }
+            return await check()
+        }
         var req = URLRequest(url: apiBase.appendingPathComponent("v1/trials/start"))
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         var trialBody: [String: String] = ["product_id": productId, "fingerprint": deviceId, "instance_name": deviceName, "app_version": appVersion]
         if vmCheck, let vm = Purple.vmReport() { trialBody["vm"] = vm }
+        for k in ["nonce", "feature"] { if let v = extra?[k] { trialBody[k] = v } }
         req.httpBody = try? JSONSerialization.data(withJSONObject: trialBody)
         var status = 0
         var j: [String: Any] = [:]
@@ -825,11 +875,11 @@ public final class Purple: @unchecked Sendable {
         return afterCheck(state, automatic: false)
     }
 
-    private func activateOnce(_ licenseKey: String) async -> LicenseState {
+    private func activateOnce(_ licenseKey: String, extra: [String: String] = [:]) async -> LicenseState {
         if let refused = refusedCopy() { return refused }
         let prev = load()
         var s = Saved(licenseKey: licenseKey.trimmingCharacters(in: .whitespacesAndNewlines), latestSeen: prev.latestSeen, beta: prev.beta, betaAllowed: prev.betaAllowed)
-        guard let reply = await call("activate", s) else { return no(s, .server, offline: true, message: Purple.unreachable) }
+        guard let reply = await call("activate", s, extra: extra) else { return no(s, .server, offline: true, message: Purple.unreachable) }
         let (status, j) = reply
         let block = j["purple"] as? [String: Any]
         let msg = j["error"] as? String
@@ -860,20 +910,20 @@ public final class Purple: @unchecked Sendable {
         return afterCheck(state, automatic: false)
     }
 
-    private func checkOnce() async -> LicenseState {
+    private func checkOnce(extra: [String: String] = [:]) async -> LicenseState {
         if let refused = refusedCopy() { return refused }
         var s = load()
         // Business deployment: a key IT set wins, and is activated silently the first time it's seen. If it doesn't
         // work, the key the app already has carries on.
         if let managed = managedKey(), managed != s.licenseKey {
-            let r = await activateOnce(managed)
+            let r = await activateOnce(managed, extra: extra)
             if r.valid || s.licenseKey == nil { return r }
             s = load()
         }
-        if s.licenseKey == nil && s.trial { return await startTrial() }
-        if let key = s.licenseKey, s.instanceId == nil, s.floating { return await activateOnce(key) }
+        if s.licenseKey == nil && s.trial { return await startTrialOnce(extra: extra) }
+        if let key = s.licenseKey, s.instanceId == nil, s.floating { return await activateOnce(key, extra: extra) }
         guard s.licenseKey != nil, s.instanceId != nil else { return status() }
-        guard let reply = await call("validate", s), reply.0 < 500 else { return self.status() }
+        guard let reply = await call("validate", s, extra: extra), reply.0 < 500 else { return self.status() }
         let (status, j) = reply
         let block = j["purple"] as? [String: Any]
         let msg = j["error"] as? String
@@ -881,7 +931,7 @@ public final class Purple: @unchecked Sendable {
         let wasFloating = s.floating || (s.payload.flatMap(Purple.decode)?.isFloating ?? false)
         let code = j["error_code"] as? String
         let instanceGone = code == "instance_not_found" || (code == nil && msg?.contains("instance") == true)
-        if wasFloating, status == 404, instanceGone, let key = s.licenseKey { return await activateOnce(key) }
+        if wasFloating, status == 404, instanceGone, let key = s.licenseKey { return await activateOnce(key, extra: extra) }
         if code == "no_seats" {
             var busy = no(s, .noSeats, offline: false, message: msg, license: (block?["payload"] as? String).flatMap(Purple.decode))
             busy.errorCode = code
