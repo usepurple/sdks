@@ -1,6 +1,6 @@
 # Conan package for purple's C++ SDK (and the C library it wraps).
 #   conan create .                      (from the cpp folder)
-# then in your conanfile: requires = "purple/1.3.0", and in CMake: find_package(purple CONFIG REQUIRED).
+# then in your conanfile: requires = "purple/1.3.1", and in CMake: find_package(purple CONFIG REQUIRED).
 import os
 from conan import ConanFile
 from conan.tools.cmake import CMake, CMakeToolchain, CMakeDeps, cmake_layout
@@ -9,7 +9,7 @@ from conan.tools.files import copy
 
 class PurpleConan(ConanFile):
     name = "purple"
-    version = "1.3.0"
+    version = "1.3.1"
     license = "MIT"
     url = "https://usepurple.dev/sdks/cpp"
     description = "purple licensing for C and C++ apps: activation, signed offline checks, trials, floating seats and updates."

@@ -3,7 +3,7 @@
  * Plugin Name: Licensing by purple
  * Plugin URI: https://usepurple.dev/sdks/wordpress
  * Description: License keys, free trials and updates for WordPress plugins and themes you sell, managed from your purple dashboard.
- * Version: 1.3.0
+ * Version: 1.3.1
  * Requires at least: 5.6
  * Requires PHP: 7.4
  * Author: Fuse Labs

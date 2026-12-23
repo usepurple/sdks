@@ -5,7 +5,7 @@
 #
 # Or without installing: add_subdirectory(path/to/purple/sdks/cpp) and link purple::purple the same way.
 cmake_minimum_required(VERSION 3.16)
-project(purple VERSION 1.3.0 LANGUAGES C CXX)
+project(purple VERSION 1.3.1 LANGUAGES C CXX)
 
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
   set(_purple_top ON)

@@ -5,7 +5,7 @@ plugins {
 }
 
 group = "dev.usepurple"
-version = "1.3.0"
+version = "1.3.1"
 
 android {
     namespace = "dev.usepurple.android"
@@ -27,7 +27,7 @@ android {
 }
 
 dependencies {
-    api("dev.usepurple:purple:1.3.0")
+    api("dev.usepurple:purple:1.3.1")
 }
 
 publishing {

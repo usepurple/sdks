@@ -5,7 +5,7 @@ namespace UsePurple\WordPress;
 defined( 'ABSPATH' ) || exit;
 
 final class Client {
-	const VERSION     = '1.3.0';
+	const VERSION     = '1.3.1';
 	const DEFAULT_API = 'https://api.usepurple.dev';
 	const DAY         = 86400;
 	const UNREACHABLE = "Couldn't reach the license server. Check this site's internet connection and try again.";

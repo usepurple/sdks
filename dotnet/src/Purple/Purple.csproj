@@ -7,7 +7,7 @@
     <RootNamespace>UsePurple</RootNamespace>
     <AssemblyName>UsePurple</AssemblyName>
     <PackageId>UsePurple.Sdk</PackageId>
-    <Version>1.3.0</Version>
+    <Version>1.3.1</Version>
     <Authors>Fuse Labs</Authors>
     <Company>Fuse Labs</Company>
     <Copyright>Copyright (c) 2026 Fuse Labs</Copyright>

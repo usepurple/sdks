@@ -3,7 +3,7 @@ import { open, readdir, readFile, stat, appendFile, writeFile } from "node:fs/pr
 import path from "node:path";
 import { protect } from "./protect.mjs";
 
-export const VERSION = "1.3.0";
+export const VERSION = "1.3.1";
 export const DEFAULT_BASE = "https://api.usepurple.dev";
 
 const HELP = `purple ${VERSION}

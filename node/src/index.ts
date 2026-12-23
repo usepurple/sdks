@@ -19,7 +19,7 @@ import { managedLicenseKey, proxyFetch, proxyFor } from "./business.js";
 
 export { managedLicenseKey, proxyFor } from "./business.js";
 
-export const VERSION = "1.3.0";
+export const VERSION = "1.3.1";
 const BAD_KEY = "purple: a public key isn't a purple signing key. Copy it again from Settings, Developers, Signing keys.";
 export function reveal(hex: string): string {
   const k = [0x5b, 0xe1, 0xa7, 0x09, 0x3c, 0xd2, 0x4f, 0x8e, 0x91, 0x6b, 0x2d, 0x70, 0xc4, 0x3a, 0x9e, 0x15];
