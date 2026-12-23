@@ -1,5 +1,8 @@
 /* Tests for the purple C SDK. Shared vectors always run; the live part runs when PURPLE_FIXTURE names a fixture file
  * describing a purple test workspace (see testdata/README.md). */
+#if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
+#  define _DARWIN_C_SOURCE
+#endif
 #include "purple.h"
 #include "../src/purple_internal.h"
 #include <stdio.h>

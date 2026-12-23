@@ -15,6 +15,9 @@ libpurple.a: $(OBJ)
 
 test/test_purple: test/test_purple.c libpurple.a
 	$(CC) $(CFLAGS) $(CPPFLAGS) -o $@ $< libpurple.a $(LIBS)
+ifeq ($(UNAME),Darwin)
+	codesign --force --sign - $@
+endif
 
 test: test/test_purple
 	./test/test_purple ../testdata
