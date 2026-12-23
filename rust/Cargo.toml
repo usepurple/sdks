@@ -21,7 +21,7 @@ tokio = ["dep:tokio"]
 
 [dependencies]
 ureq = { version = "2.10", default-features = false, features = ["tls", "json"] }
-ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
+ed25519-dalek = { version = ">=2, <4", default-features = false, features = ["alloc"] }
 sha2 = "0.10"
 chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc", "getrandom"] }
 base64 = "0.22"
